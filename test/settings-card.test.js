@@ -595,7 +595,9 @@ test('术语表单框逐行录入：冒号自动识别、4 行限高，映射用
     await new Promise(resolve => setTimeout(resolve, 20))
   }
   assert.deepEqual(entries.map(entry => [entry.source, entry.target]), [['attention', '注意力'], ['memory', '记忆']])
-  await new Promise(resolve => setTimeout(resolve, 25))
+  for (let attempt = 0; attempt < 100 && byClass(render(), 'paper-glossary-input')[0].props.value !== ''; attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
   tree = render()
   assert.equal(byClass(tree, 'paper-glossary-input')[0].props.value, '', '保存成功后清空草稿')
   assert.ok(JSON.stringify(tree).includes('已保存 2 条'))
@@ -630,4 +632,65 @@ test('术语表单框逐行录入：冒号自动识别、4 行限高，映射用
   assert.ok(!source.includes("key: 'scope' }, '范围'"), '翻译范围上面的范围小标题要移除')
   assert.ok(source.includes("className: 'paper-mineru-title paper-settings-row-title' }, '翻译术语表'"), '翻译术语表字号颜色要和并发与输出一致')
   assert.ok(source.includes('.paper-config .paper-key-edit{margin-top:8px}'), 'MinerU Key 替换输入框要和上方卡片空一行')
+})
+
+test('术语表满 200 条时支持搜索、首字母筛选、分组吸顶标题与紧凑列表', async t => {
+  const React3 = createReactStub()
+  const loaded = loadClient(React3)
+  const client = loaded.client
+  const letters = ['a', 'b', 'c', 'd', 'm', 'z']
+  const many = []
+  for (const l of letters) for (let i = 0; i < 30; i++) many.push({ source: `${l}word${i}`, target: `${l} 译法 ${i}` })
+  for (let i = 0; i < 20; i++) many.push({ source: `词-${i}`, target: `中文词 ${i}` })
+  many.find(row => row.source === 'mword7').source = 'memory'
+  many.push(many.splice(many.findIndex(r => r.source === 'memory'), 1)[0])
+  many.push(many.splice(many.length - 1, 1)[0]) // keep length 200
+  many.length = 200
+
+  const orgAll = client.organizeGlossaryEntries(many)
+  assert.equal(orgAll.total, 200)
+  assert.equal(orgAll.matched, 200)
+  assert.deepEqual(orgAll.letters, ['A', 'B', 'C', 'D', 'M', 'Z', '#'], '英文字母按 A–Z 归组，非字母开头排在末尾 # 组')
+  const orgM = client.organizeGlossaryEntries(many, '', 'm')
+  assert.equal(orgM.matched, 30)
+  assert.deepEqual(orgM.groups.map(g => g.letter), ['M'])
+  const orgMem = client.organizeGlossaryEntries(many, 'memory')
+  assert.ok(orgMem.matched >= 1)
+  assert.equal(client.organizeGlossaryEntries(many, '中文词 3').matched, 1, '按译法子串也能搜到')
+
+  let current = { entries: many, limit: 200 }
+  const api = { load: async () => current, upsert: async () => current, remove: async () => current }
+  const { cards } = mountPaperPanel(client, React3)
+  const section = cards.find(card => card.registration?.name === 'settings.section')
+  const glossary = configPage(switchConfigTab(React3, section.component, 'translate')).children.find(card => card.props.key === 'glossary')
+  const render = () => React3.render(glossary.type, { ...glossary.props, api })
+  const byClass = (tree, name) => nodesOf(tree).filter(node => String(node?.props?.className ?? '').split(' ').includes(name))
+
+  byClass(render(), 'paper-glossary-input')[0].props.onChange({ target: { value: 'tmp: 临时' } })
+  nodesOf(render()).find(node => node.type === 'form').props.onSubmit({ preventDefault() {} })
+  for (let i = 0; i < 50 && byClass(render(), 'paper-glossary-row').length !== 200; i++) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+    render()
+  }
+  assert.equal(byClass(render(), 'paper-glossary-row').length, 200, '200 条全部在分组列表中可达')
+  assert.ok(byClass(render(), 'paper-glossary-group').length >= 6, '多字母分组标题存在')
+  assert.ok(byClass(render(), 'paper-glossary-letter').length >= 6, '首字母筛选胶囊存在')
+
+  byClass(render(), 'paper-glossary-search')[0].props.onChange({ target: { value: 'memory' } })
+  render()
+  assert.equal(byClass(render(), 'paper-glossary-row').length, 1, '搜索 memory 后只剩这一条')
+  assert.ok(String(byClass(render(), 'paper-glossary-count')[0].children[0]).includes('匹配'), '计数文案提示匹配结果')
+  byClass(render(), 'paper-glossary-search')[0].props.onChange({ target: { value: '' } })
+  const mLetter = byClass(render(), 'paper-glossary-letter').find(node => node.children[0] === 'M')
+  mLetter.props.onClick()
+  assert.equal(byClass(render(), 'paper-glossary-row').length, 30, '点 M 字母胶囊后只显示 M 组 30 条')
+
+  // 收尾把模块级缓存还原为空，避免影响同文件后续用例。
+  current = { entries: [], limit: 200 }
+  byClass(render(), 'paper-glossary-input')[0].props.onChange({ target: { value: 'tmp: 临时' } })
+  nodesOf(render()).find(node => node.type === 'form').props.onSubmit({ preventDefault() {} })
+  for (let i = 0; i < 50 && byClass(render(), 'paper-glossary-row').length !== 0; i++) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+    render()
+  }
 })
