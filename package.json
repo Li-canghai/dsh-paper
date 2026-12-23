@@ -1,0 +1,72 @@
+{
+  "name": "@li-canghai/dsh-paper",
+  "version": "0.8.13",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Li-canghai/dsh-paper.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Li-canghai/dsh-paper/issues"
+  },
+  "homepage": "https://github.com/Li-canghai/dsh-paper#readme",
+  "description": "PDF transcription with stable block ids, folder scanning up to two sub-levels, and session-scoped paper context with drag-select batch injection and removal for DSH.",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./locale/en.json": "./locale/en.json",
+    "./locale/zh.json": "./locale/zh.json",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
+    "locale"
+  ],
+  "scripts": {
+    "test": "node --test \"test/*.test.js\"",
+    "test:mineru-sdk": "uvx --from mineru-open-sdk==0.2.5 python -B -m unittest discover -s test -p mineru_sdk_helper_test.py -v",
+    "check": "node scripts/check.mjs",
+    "smoke": "node scripts/smoke.mjs",
+    "deploy": "node scripts/sync-deploy.mjs",
+    "deploy:check": "node scripts/sync-deploy.mjs --check",
+    "prepack": "node scripts/prepack.mjs"
+  },
+  "engines": {
+    "node": ">=22.12.0",
+    "dsh": ">=0.3.0-rc.1 <=0.9.0-rc.1"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/schemastery": "^3.18.1"
+  },
+  "dependencies": {
+    "@citation-js/core": "0.9.0",
+    "@citation-js/plugin-bibtex": "0.9.0",
+    "@citation-js/plugin-csl": "0.9.0",
+    "@citation-js/plugin-ris": "0.9.0",
+    "@xmldom/xmldom": "0.9.12",
+    "citeproc": "2.4.63",
+    "https-proxy-agent": "9.1.0",
+    "katex": "^0.16.47",
+    "socks": "2.8.10"
+  },
+  "license": "MIT",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-ui-sidebar-right",
+        "@deepseek-ai/dsh-client-ui-model-selection"
+      ]
+    }
+  }
+}

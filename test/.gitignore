@@ -1,0 +1,3 @@
+# Generated Chromium screenshots; CI uploads these as a workflow artifact.
+# Keep the 10-word, 17.53%-crop regression run from dirtying local checkouts.
+.selection-e2e/

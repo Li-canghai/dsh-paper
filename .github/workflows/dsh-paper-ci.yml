@@ -1,0 +1,136 @@
+name: dsh-paper CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: dsh-paper-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Node 22 / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Playwright 1.56 supports Ubuntu 24.04; ubuntu-latest currently maps to unsupported 26.04.
+        os: [ubuntu-24.04, windows-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      # DSH host provides @deepseek-ai/schemastery as a peer. The plugin's
+      # lockfile intentionally contains only its standalone runtime packages.
+      # npm ci otherwise tries to resolve the missing host peer from registry.
+      - name: Install locked dependencies (host peer external)
+        run: npm ci --legacy-peer-deps --no-audit --no-fund
+
+      # Integration tests instantiate DSH host services through dsh-tools.
+      # Desktop supplies this dependency at runtime, not the plugin package.
+      # Pin the test-only host to the minimum supported DSH version.
+      - name: Install test-only DSH host fixtures
+        if: runner.os == 'Windows'
+        run: >-
+          npm install --no-save --package-lock=false --no-audit --no-fund
+          @deepseek-ai/dsh-tools@0.3.0-rc.1
+          @deepseek-ai/dsh-tool-registry-native@0.3.0-rc.1
+          @deepseek-ai/dsh-tool-registry-ptc@0.3.0-rc.1
+          @deepseek-ai/cordis@4.2.0
+          @deepseek-ai/cordis-plugin-loader@1.2.0
+          @deepseek-ai/cordis-plugin-include@1.2.0
+          @deepseek-ai/dsh-system-prompt@0.3.0-rc.1
+          @deepseek-ai/dsh-session@0.3.0-rc.1
+          @deepseek-ai/dsh-session-data@0.3.0-rc.1
+          @deepseek-ai/dsh-session-projection@0.3.0-rc.1
+          @deepseek-ai/dsh-ptc-runtime@0.3.0-rc.1
+          --registry=https://registry.npmjs.org
+
+      # Some existing tests exercise Windows-only file dialogs / win32 paths.
+      # Windows owns the complete suite, including all integration tests.
+      - name: Full source, syntax and test checks
+        if: runner.os == 'Windows'
+        run: npm run check
+
+      # Linux still exercises the PDF selection regression tests, generated
+      # source invariants and the plugin registration contract.
+      - name: Portable source synchronization
+        if: runner.os != 'Windows'
+        run: |
+          node scripts/sync-client-parts.mjs --check
+          node scripts/sync-library-model.mjs --check
+          node --check lib/client.js
+
+      - name: Portable PDF and selection regression tests
+        if: runner.os != 'Windows'
+        run: node --test test/client-css.test.js test/reader-view.test.js test/pdf-page.test.js
+
+      # Independent browser-level proof: ten-word rows expose cumulative gap drift; a generated PDF is read through the
+      # shipped PDFium helper, rendered with the shipped client CSS/geometry,
+      # and checked for character offsets and blue selection gaps in Chromium.
+      - name: Python runtime for real-PDF browser regression
+        if: runner.os == 'Linux'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install pinned PDFium and Chromium test prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          python -m pip install --disable-pip-version-check "pypdfium2==5.13.0" "Pillow==12.3.0" "reportlab==4.4.4" "playwright==1.56.0"
+          python -m playwright install --with-deps chromium
+
+      - name: Real PDF glyph geometry and blue-pixel browser regression
+        if: runner.os == 'Linux'
+        run: python test/pdf-selection-browser.py
+
+      - name: Save PDF selection pixel evidence
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-paper-selection-browser-pixels
+          path: test/.selection-e2e/*.png
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 7
+
+      - name: Plugin registration smoke test
+        run: npm run smoke
+
+      # The guard cleanup / scan race was reported on Windows + Node 26.
+      # Keep the full Node 22 gate and smoke above and replay just this path here.
+      - name: Setup Node.js 26 for Windows translation regressions
+        if: runner.os == 'Windows'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+
+      - name: Windows Node 26 translation locks and four-way HTTP race
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          foreach ($suite in 'file-lock', 'translation-ownership', 'translate-batch') {
+            node --test "test/$suite.test.js"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $case = 'POST /translate：并发重复点击'
+          if (-not (Select-String -Path test/open-reader.test.js -SimpleMatch -Quiet -Pattern $case)) {
+            throw "Missing regression: $case"
+          }
+          for ($i = 1; $i -le 5; $i++) {
+            node --test --test-name-pattern $case test/open-reader.test.js
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }

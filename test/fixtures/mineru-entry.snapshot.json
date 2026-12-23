@@ -1,0 +1,196 @@
+{
+  "inputs": [
+    {
+      "model": "vlm",
+      "language": "en",
+      "ocr": true
+    },
+    {
+      "model": "pipeline",
+      "language": "en",
+      "ocr": true
+    },
+    {
+      "model": "vlm",
+      "language": "en",
+      "ocr": true
+    },
+    {
+      "model": "pipeline",
+      "language": "en",
+      "ocr": true
+    }
+  ],
+  "calls": [
+    {
+      "name": "Paper_read",
+      "args": {
+        "action": "search",
+        "paper": "5a3a9fd7",
+        "query": "Distinctive parser evidence"
+      },
+      "value": {
+        "ok": true,
+        "action": "search",
+        "notice": "在 1 篇里找到 1 处，返回第 1–1 条（共 1 处）；按 score 降序（同分时论文相关度 paperRank 靠前的先出）。",
+        "hits": [
+          {
+            "paper": "Paper.pdf",
+            "documentId": "5a3a9fd7fd9bb34241bc6fcb1363d6333df3b2a41e483bae19bda46fa0840260",
+            "blockId": "p1-p1",
+            "paperRank": 1,
+            "score": 2.31,
+            "snippet": "Distinctive parser evidence survives model fallback.",
+            "section": {
+              "blockId": "p1-h2",
+              "title": "1 Results"
+            }
+          }
+        ],
+        "total": 1,
+        "offset": 0,
+        "engine": "index"
+      }
+    },
+    {
+      "name": "Paper_read",
+      "args": {
+        "action": "section",
+        "paper": "5a3a9fd7",
+        "section": "1 Results"
+      },
+      "value": {
+        "ok": true,
+        "action": "section",
+        "paper": {
+          "paper": "Paper.pdf",
+          "documentId": "5a3a9fd7fd9bb34241bc6fcb1363d6333df3b2a41e483bae19bda46fa0840260",
+          "sourceDir": "<workspace>",
+          "sourcePdfPath": "<workspace>/Paper.pdf"
+        },
+        "notice": "正文如下。",
+        "text": "# 1 Results\n\nDistinctive parser evidence survives model fallback.",
+        "blockIds": [
+          "p1-h2",
+          "p1-p1"
+        ],
+        "pageFrom": 1,
+        "pageTo": 1,
+        "offset": 0,
+        "totalChars": 65
+      }
+    },
+    {
+      "name": "Paper_annotate",
+      "args": {
+        "paper": "5a3a9fd7",
+        "blockId": "p1-p1",
+        "text": "Verified after parsing."
+      },
+      "value": {
+        "ok": true,
+        "notice": "已把笔记写回第 p1-p1 段旁边。",
+        "documentId": "5a3a9fd7fd9bb34241bc6fcb1363d6333df3b2a41e483bae19bda46fa0840260",
+        "blockId": "p1-p1",
+        "kind": "note",
+        "written": [
+          {
+            "id": "<thread-id>",
+            "added": true,
+            "blockId": "p1-p1",
+            "kind": "note"
+          }
+        ],
+        "sourceDir": "<workspace>"
+      }
+    },
+    {
+      "name": "Paper_read",
+      "args": {
+        "action": "notes",
+        "paper": "5a3a9fd7"
+      },
+      "value": {
+        "ok": true,
+        "action": "notes",
+        "paper": {
+          "paper": "Paper.pdf",
+          "documentId": "5a3a9fd7fd9bb34241bc6fcb1363d6333df3b2a41e483bae19bda46fa0840260",
+          "sourceDir": "<workspace>",
+          "sourcePdfPath": "<workspace>/Paper.pdf"
+        },
+        "notice": "划线 0 条、边注 1 条。",
+        "threads": [
+          {
+            "id": "<thread-id>",
+            "blockId": "p1-p1",
+            "question": "Verified after parsing.",
+            "status": "pending",
+            "createdAt": "<timestamp>"
+          }
+        ],
+        "total": 1,
+        "offset": 0
+      }
+    },
+    {
+      "name": "Paper_read",
+      "args": {
+        "action": "search",
+        "paper": "5a3a9fd7",
+        "query": "Distinctive parser evidence"
+      },
+      "value": {
+        "ok": true,
+        "action": "search",
+        "notice": "在 1 篇里找到 1 处，返回第 1–1 条（共 1 处）；按 score 降序（同分时论文相关度 paperRank 靠前的先出）。",
+        "hits": [
+          {
+            "paper": "Paper.pdf",
+            "documentId": "5a3a9fd7fd9bb34241bc6fcb1363d6333df3b2a41e483bae19bda46fa0840260",
+            "blockId": "p1-p1",
+            "paperRank": 1,
+            "score": 2.31,
+            "snippet": "Distinctive parser evidence survives model fallback.",
+            "section": {
+              "blockId": "p1-h2",
+              "title": "1 Results"
+            }
+          }
+        ],
+        "total": 1,
+        "offset": 0,
+        "engine": "index"
+      }
+    },
+    {
+      "name": "Paper_read",
+      "args": {
+        "action": "notes",
+        "paper": "5a3a9fd7"
+      },
+      "value": {
+        "ok": true,
+        "action": "notes",
+        "paper": {
+          "paper": "Paper.pdf",
+          "documentId": "5a3a9fd7fd9bb34241bc6fcb1363d6333df3b2a41e483bae19bda46fa0840260",
+          "sourceDir": "<workspace>",
+          "sourcePdfPath": "<workspace>/Paper.pdf"
+        },
+        "notice": "划线 0 条、边注 1 条。",
+        "threads": [
+          {
+            "id": "<thread-id>",
+            "blockId": "p1-p1",
+            "question": "Verified after parsing.",
+            "status": "pending",
+            "createdAt": "<timestamp>"
+          }
+        ],
+        "total": 1,
+        "offset": 0
+      }
+    }
+  ]
+}

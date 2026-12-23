@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Paper Reading",
+    "description": "PDF transcription into stable block ids, folder scanning two levels deep, and session-scoped paper context injected or removed by dragging a selection. Citation rendering uses citeproc-js (© 2009-2019 Frank Bennett, CPAL-1.0)."
+  }
+}

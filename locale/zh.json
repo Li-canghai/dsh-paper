@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "论文阅读",
+    "description": "把 PDF 转成稳定块号的正文，支持两级文件夹扫描，并按会话注入或移除论文上下文，可拖选批量处理。引用渲染使用 citeproc-js（© 2009-2019 Frank Bennett，CPAL-1.0）。"
+  }
+}

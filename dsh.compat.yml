@@ -1,0 +1,9 @@
+schemaVersion: compat-contract@1
+minDsComponents:
+  '@deepseek-ai/dsh': '>=0.3.0-rc.1 <=0.9.0-rc.1'
+  '@deepseek-ai/schemastery': '^3.18.1'
+requiredLayers:
+  - declared
+  - structural
+  - contract
+  - docs

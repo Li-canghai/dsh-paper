@@ -1,0 +1,198 @@
+name: dsh-paper release
+
+# 🔴 发版由 **package.json 的版本号变化** 触发，不是 tag，也不是「有提交就发」。
+#
+# 流程（人只做前两步）：
+#   1. 改仓库根 package.json 的 version（连同 package-lock.json）
+#   2. 提交并推到 main
+#   3. 本工作流接手：查 npm → 过闸门 → 打 tag → publish
+#
+# 为什么盯 package.json 而不是 tag：
+#   tag 由人打就要人多做一步，且**忘了打 tag 是静默失败** —— commit 推上去了、
+#   界面上一切正常，而 npm 上什么都不会发生。反过来让 CI 打 tag，tag 恒等于
+#   实际发出去的那个版本，历史上还多出一个「tag 与版本对上」的保证。
+#
+# 为什么不是「推 main 就发」：
+#   npm 上已发布的版本不可覆盖、不可删除。若每次推 main 都发，任何一次顺手提交
+#   都会产生一个新版本。盯 package.json 的 paths 只让「人明确改了版本号」这一种
+#   提交进来，其余提交一律不触发。
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'package.json'
+  # 手动重跑：npm 抽风、OIDC 抖动导致 publish 失败时用。
+  # 版本号必须显式给，且必须与 package.json 一致 —— workflow_dispatch 没有
+  # 提交上下文，不给就会出现「以为在发 A、实际发的是 B」。
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '要发布的版本号，必须与 package.json 的 version 一致，例如 0.9.0'
+        required: true
+        type: string
+
+concurrency:
+  # 🔴 固定成一个组，所有发布运行串行。
+  # 不按版本号分组：push 事件里拿不到版本号（只有步骤输出，concurrency 读不到），
+  # 而按 github.sha 分组等于不排队 —— 两个都改了版本号的提交同时进来会各自
+  # 通过幂等检查、各自 publish，第二次撞 EPUBLISHCONFLICT。
+  # 发布是低频操作，串行的代价可以忽略；cancel-in-progress 也不开，免得把
+  # 正在 publish 的那次打断成半截。
+  group: dsh-paper-release
+  cancel-in-progress: false
+
+permissions:
+  # 需要推 tag（本工作流自己造 tag）。
+  contents: write
+  # OIDC：让 npm 认「这个 workflow 有权发布」，换一个**短时**凭据。
+  # 没有长效 token 可泄漏、不用轮换、不会因为忘了换而某天突然发不出去。
+  id-token: write
+
+jobs:
+  publish:
+    # 🔴 Windows：PDF 相关的一批测试依赖 Windows 专有的文件对话框与路径语义，
+    # dsh-paper-ci.yml 里也是「Windows 跑全量、Linux 只跑可移植子集」。
+    # 发布闸门要真的跑过才有意义，所以这里必须选能跑全量的那台。
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # 要读 tag、要推 tag，浅克隆不够。
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          # 🔴 必须是 24：可信发布要求 npm >= 11.5.1，而 Node 22 自带的 npm 是
+          # 10.9.x（v22.23.5 → 10.9.9、v22.14.0 → 10.9.2），**用不了 OIDC**。
+          # 这正是历史上 CI 发布一直没成功的原因之一：改了认证方式，却没换 Node。
+          node-version: '24'
+          # 把 .npmrc 的 registry 指向官方源。发布目标是它，不是本机那台只读镜像。
+          registry-url: 'https://registry.npmjs.org'
+          # 官方文档明确要求发布构建**不要**用依赖缓存。
+          package-manager-cache: false
+
+      - name: 确认 npm 支持可信发布
+        shell: pwsh
+        run: |
+          $raw = (npm --version).Trim()
+          Write-Output "npm $raw"
+          if ([version]$raw -lt [version]'11.5.1') {
+            Write-Error "npm $raw 低于 11.5.1，可信发布（OIDC）用不了。检查 node-version 是否被改回去了。"
+            exit 1
+          }
+
+      - name: 装依赖
+        run: npm install --no-audit --no-fund
+
+      # 🔴 宿主 fixture。这几个包不在 package.json 的 dependencies 里（它们由 DSH
+      # 运行时供给），但 test/ 下有几个文件会 import 它们。缺了就是
+      #   Cannot find module '@deepseek-ai/dsh-tool-registry-native'
+      # 于是 prepack 的测试闸门必红 —— 历史上三次 tag 触发的发布全挂在这里。
+      # 版本要跟宿主对齐；dsh-paper-ci.yml 用的是同一组。
+      - name: 装测试用宿主 fixture
+        shell: pwsh
+        run: |
+          # 🔴 用数组 splat，不用反斜杠续行：pwsh 的续行符是反引号不是反斜杠，
+          # 反斜杠会被当成参数的一部分，npm 收到的是一串拼错的名字。
+          $fixtures = @(
+            '@deepseek-ai/dsh-tools@0.3.0-rc.1'
+            '@deepseek-ai/dsh-tool-registry-native@0.3.0-rc.1'
+            '@deepseek-ai/dsh-tool-registry-ptc@0.3.0-rc.1'
+            '@deepseek-ai/cordis@4.2.0'
+            '@deepseek-ai/cordis-plugin-loader@1.2.0'
+            '@deepseek-ai/cordis-plugin-include@1.2.0'
+            '@deepseek-ai/dsh-system-prompt@0.3.0-rc.1'
+            '@deepseek-ai/dsh-session@0.3.0-rc.1'
+            '@deepseek-ai/dsh-session-data@0.3.0-rc.1'
+            '@deepseek-ai/dsh-session-projection@0.3.0-rc.1'
+            '@deepseek-ai/dsh-ptc-runtime@0.3.0-rc.1'
+          )
+          npm install --no-save --package-lock=false --no-audit --no-fund @fixtures --registry=https://registry.npmjs.org
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: 读出要发布的版本
+        id: version
+        shell: pwsh
+        env:
+          # 🔴 走 env 而不是 `${{ }}` 直接插进脚本：workflow_dispatch 的输入是任意字符串，
+          # 直接插进 PowerShell 会被当代码执行。走环境变量就只有数据语义。
+          WANTED_VERSION: ${{ inputs.version }}
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ($env:WANTED_VERSION -and $env:WANTED_VERSION -ne $version) {
+            Write-Error "手动指定的版本 $env:WANTED_VERSION 与 package.json 的 $version 不一致"
+            exit 1
+          }
+          if ($version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
+            Write-Error "package.json 的 version 不是合法 semver：$version"
+            exit 1
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "tag=dsh-paper-v$version" >> $env:GITHUB_OUTPUT
+          Write-Output "要发布的是 $version"
+
+      # 🔴 幂等闸门。同一个版本重复推送、rebase 后重放、手动重跑，都不该炸。
+      #
+      # 判据必须是**三态**，不能是「查到了 / 没查到」两态：
+      #   查到了这个版本        → 跳过（绿着退出）
+      #   npm 明确说没有(E404)  → 继续发布
+      #   其它任何失败          → 报错退出
+      # 把第三态并进第二态，等于「网络不通就当版本不存在」，于是每次都去发一遍 ——
+      # 那正好是幂等闸门要防的事。本机实测过：这台机器 npm 打官方源会因缓存写入
+      # EPERM 而失败，退出码 1、输出为空，看着就像「版本不存在」。
+      - name: 判断这个版本是否已经发布
+        id: published
+        shell: pwsh
+        run: |
+          $version = '${{ steps.version.outputs.version }}'
+          $ErrorActionPreference = 'Continue'
+          $output = npm view "@li-canghai/dsh-paper@$version" version --registry=https://registry.npmjs.org --loglevel=error 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          if ($code -eq 0) {
+            $found = ($output -split "\r?\n" | Where-Object { $_.Trim() -eq $version }).Count -gt 0
+            if ($found) {
+              Write-Output "skip=true" >> $env:GITHUB_OUTPUT
+              Write-Output "npm 上已经有 $version，跳过本次发布"
+              exit 0
+            }
+            Write-Error "npm view 退出码 0 但输出里没有 $version：$output"
+            exit 1
+          }
+          if ($output -match 'E404|404 Not Found|is not in this registry') {
+            Write-Output "skip=false" >> $env:GITHUB_OUTPUT
+            Write-Output "$version 尚未发布（npm 明确返回 404），继续"
+            exit 0
+          }
+          Write-Error "查不了 npm 上的发布状态（退出码 $code），不继续 —— 宁可失败，也不要在不知道是否已发布的情况下发一遍。输出：$output"
+          exit 1
+
+      # 发布闸门：源与产物同步、逐文件语法、全量测试、发布边界。
+      # npm publish 自己也会调 prepack，这里显式跑是为了在 publish 之前失败 ——
+      # publish 一旦成功，那个版本号就永久占用了。
+      - name: 发布闸门
+        if: steps.published.outputs.skip != 'true'
+        run: node scripts/prepack.mjs
+
+      # 🔴 tag 是**产物**，不是输入。这样它恒等于实际发出去的版本。
+      - name: 打 tag 并推送
+        if: steps.published.outputs.skip != 'true'
+        shell: pwsh
+        run: |
+          $tag = '${{ steps.version.outputs.tag }}'
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch --tags --force
+          git rev-parse -q --verify "refs/tags/$tag" | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Output "tag $tag 已存在，不重复创建"
+          } else {
+            git tag "$tag"
+            git push origin "refs/tags/$tag"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      # 🔴 不用 NODE_AUTH_TOKEN：npm 收窄了 bypass-2FA 的长效令牌，那条路正在关闭。
+      # npm CLI 自动检测 OIDC 环境并优先用它。
+      - name: 发布到 npm
+        if: steps.published.outputs.skip != 'true'
+        run: npm publish --access public

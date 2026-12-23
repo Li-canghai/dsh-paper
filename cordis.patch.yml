@@ -1,0 +1,4 @@
+# Activate the host half. The client half is loaded through dsh.profile.bundles.
+- insert:
+    - id: dsh-paper
+      name: '@li-canghai/dsh-paper'
