@@ -164,7 +164,7 @@ test('阅读器把脚注画在页末：DOM 顺序 + 类名 + 带子头属性', a
   }
   globalThis.ResizeObserver = FakeResizeObserver
   t.after(() => { delete globalThis.ResizeObserver })
-  const props = { sessionId: 'session-footnote', useSessions: selector => selector({ byId: {} }), useTabInfo: () => ({ sidebar: { expanded: false } }) }
+  const props = { sessionId: 'session-footnote', useSessions: selector => selector({ byId: {} }), useProjection: (_key, select) => select(undefined), useTabInfo: () => ({ sidebar: { expanded: false } }) }
   const render = () => React.render(Panel, props)
   const main = tree => tree.children.find(child => child?.props?.className === 'paper-scroll')
   const cards = tree => main(tree).children.filter(Boolean).filter(child => child.props?.['data-paper-id'])

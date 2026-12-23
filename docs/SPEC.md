@@ -14,7 +14,7 @@
 | HTTP 前缀 | `/api/dsh-paper`（`API_BASE`） |
 | Node 要求 | `engines.node >= 22.12.0` |
 | 宿主区间 | `engines.dsh = >=0.3.0-rc.1 <=0.9.0-rc.1` |
-| peer 依赖 | `@deepseek-ai/schemastery ^3.18.1` |
+| peer 依赖 | `@deepseek-ai/schemastery ^3.18.1 \|\| ^3.20.2-alpha.3` |
 
 ## 工具面
 
@@ -333,6 +333,8 @@ D128 之后 PDF 本体只留在 runtime（`runtime/dsh-paper/library/<sha256>/`�
 
 ⚠️ 新增设置项要同时改三处：默认值、白名单、校验。
 已退役的设置键（`summaryCleanup` / `zoteroDataDir`）在 `readState` 时显式剔除，不靠「下次写入自然消失」。
+- 文献翻译设置独立于会话与宿主思维链翻译。设置页没有会话 Team；原生 ModelSelect 的投影读取返回空会话值，经选择器提交 provider / model / reasoningEffort，保持本插件的全库模型语义。
+- 右栏文件与文件夹选择窗口从当前 Session 的本地 `workingDirectory` 投影打开，未设置时用原始 `cwd`；不使用 `workingDirectoryHost.cwd` 的远程目录。
 - 翻译术语表在设置页用单个多行输入框录入：每行 `原词: 指定译法`（中英文冒号均可），最高 4 行、溢出框内滚动，「添加」位于框右下角，输入框与上方状态行留 8px 间距。列表映射用 dsh-search 同款 SVG 右尖括号，不再用文本箭头。设置页不设「范围」分组小标题；「模型选择」与模型选择器同一设置行靠右；「翻译术语表」沿用设置行标题的字号与颜色。MinerU Key 的替换输入框与上方卡片留 8px 间距。
 
 ## HTTP 路由
