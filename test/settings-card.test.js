@@ -533,6 +533,8 @@ test('文档语言是下拉选择：选项是 MinerU 语言代码，未手选时
   const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
   assert.ok(source.includes("pickSelect('解析文档语言', documentLanguage"), '文档语言要用与目标语言同款的下拉')
   assert.ok(source.includes('maxVisibleRows: 8'), '文档语言的宿主 Menu 下拉要用内置 maxVisibleRows 限高滚动')
+  assert.ok(source.includes("{ className: 'paper-translate-language', disabled: busy, maxVisibleRows: 6, align: 'end' }"),
+    '目标语言 11 项不限高会触发 Menu 的窗口回退盖住输入框，必须限高并右对齐')
   assert.ok(!source.includes("placeholder: 'ch（中英）、en、japan、latin'"), '旧的自由文本输入占位文案要消失')
 })
 
