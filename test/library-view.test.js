@@ -1601,6 +1601,56 @@ test('a complete arXiv preprint does not require a publisher, pages or a formal 
   assert.ok(textOf(render()).includes('没有缺书目的论文'))
 })
 
+test('batch completion skips fields explicitly cleared by user (clearedMetadata)', async t => {
+  const baseBib = { itemType: 'conference', doi: '10.1234/test', date: '2026-01', url: 'https://doi.org/10.1234/test',
+    publicationTitle: 'Conference', publisher: 'Publisher', pages: '' }
+  const { render, calls } = await openLibrary(t, { items: [
+    { ...entry(A), authors: ['John Smith'], year: '2026', bibliography: { ...baseBib }, clearedMetadata: ['pages'] },
+    { ...entry(B), authors: ['Jane Doe'], year: '2026', bibliography: { ...baseBib } },
+  ], metadata: () => ({ ok: true, enrichment: { status: 'ready', fields: { pages: '1-10' } } }) })
+  byText(render(), '补全书目').props.onClick()
+  for (let attempt = 0; attempt < 20 && !textOf(render()).includes('自动补齐'); attempt++) { await settle(); render() }
+  assert.deepEqual(calls.filter(call => call.path === '/metadata').map(call => call.body.documentId), [B],
+    '手动清空的 pages 不再让 A 进补全候选')
+})
+
+test('batch review list drops items resolved by external edits and keeps unresolved ones', async t => {
+  const incomplete = { itemType: 'conference', doi: '10.1234/test', date: '2026-01', url: 'https://doi.org/10.1234/test',
+    publicationTitle: 'Conference', publisher: 'Publisher', pages: '' }
+  const items = [
+    { ...entry(A), authors: ['John Smith'], year: '2025', bibliography: { ...incomplete } },
+    { ...entry(B), authors: ['Jane Doe'], year: '2025', bibliography: { ...incomplete } },
+  ]
+  const { render } = await openLibrary(t, { items, metadata: body => {
+    if (body.documentId === A) {
+      // 模拟 AI 在批量运行期间把冲突字段 year 改成了人工值（pages 仍未补，靠 manual 分支移出）。
+      items[0] = { ...items[0], metadataSources: { year: { provider: 'manual' } } }
+    }
+    return { ok: true, enrichment: { status: 'version-conflict', fields: {}, conflicts: [{ field: 'year' }], proposed: { year: '2026' } } }
+  } })
+  byText(render(), '补全书目').props.onClick()
+  for (let attempt = 0; attempt < 30 && !textOf(render()).includes('版本冲突、未保存'); attempt++) { await settle(); render() }
+  const review = byLabel(render(), '书目补全待核对论文')
+  assert.ok(review, 'B 仍需核对，待核对块保留')
+  assert.ok(textOf(review).includes('待人工核对 1 篇'), 'A 已由人工值覆盖冲突字段，不应还显示 2 篇')
+  assert.ok(byText(review, '版本冲突：bx.pdf'))
+  assert.equal(byText(review, '版本冲突：ax.pdf'), undefined, 'A 不应再出现在待核对按钮里')
+})
+
+test('batch completion counts in-flight external metadata edits as skipped, not failed or review', async t => {
+  const incomplete = { itemType: 'conference', doi: '10.1234/test', date: '2026-01', url: 'https://doi.org/10.1234/test',
+    publicationTitle: 'Conference', publisher: 'Publisher', pages: '' }
+  const { render } = await openLibrary(t, {
+    items: [{ ...entry(A), authors: ['John Smith'], year: '2025', bibliography: { ...incomplete } }],
+    metadata: () => ({ __status: 400, error: '查询期间论文元数据已改变，请重新预览。' }),
+  })
+  byText(render(), '补全书目').props.onClick()
+  for (let attempt = 0; attempt < 20 && !textOf(render()).includes('没有可补的空缺'); attempt++) { await settle(); render() }
+  assert.ok(textOf(render()).includes('1 篇没有可补的空缺'))
+  assert.equal(textOf(render()).includes('查询失败'), false)
+  assert.equal(byLabel(render(), '书目补全待核对论文'), undefined)
+})
+
 test('batch completion bounds concurrency, survives a failed paper and rejects a duplicate start', { timeout: 10000 }, async t => {
   const C = 'c'.repeat(64)
   const { render, remount } = await openLibrary(t, { items: [entry(A), entry(B), entry(C)] })
