@@ -318,7 +318,14 @@ async function openLibrary(t, { items = [entry(A)], documents = [paper(A)], desi
     // 宿主按 ?sessionId= 把注入集合附在库响应上（主栏批量条的注入按钮读它）。
     // 筛选按**请求里的参数**做，与宿主的 SQL 同口径：面板现在发出筛选、自己不筛，
     // 桩若无视参数就会让「筛选后列表变短」的用例看着通过。
-    '/library': (body, query) => ({ ...libraryBody(filterLibrary(items, query, extra.library), extra), injectedIds: desired }),
+    '/library': (body, query) => {
+      const filtered = filterLibrary(items, query, extra.library)
+      const base = libraryBody(filtered, extra)
+      if (query?.get('allIds') === '1') return { ...base, injectedIds: desired }
+      const limit = Number(query?.get('limit') ?? 50) || 50
+      const offset = Number(query?.get('offset') ?? 0) || 0
+      return { ...base, items: filtered.slice(offset, offset + limit), injectedIds: desired }
+    },
     '/selection': body => ({
       selection: { desired: body.selected ? [...new Set([...desired, ...body.documentIds])] : desired.filter(id => !body.documentIds.includes(id)) },
       updated: body.documentIds.length,
@@ -1649,6 +1656,91 @@ test('batch completion counts in-flight external metadata edits as skipped, not 
   assert.ok(textOf(render()).includes('1 篇没有可补的空缺'))
   assert.equal(textOf(render()).includes('查询失败'), false)
   assert.equal(byLabel(render(), '书目补全待核对论文'), undefined)
+})
+
+const makePagedRows = count => Array.from({ length: count }, (_, i) => {
+  const id = String(i + 1).padStart(64, '0')
+  return { ...entry(id), pdfName: `paper-${i}.pdf`, title: `T${String(i).padStart(4, '0')}` }
+})
+const rowSpacers = tree => findNodes(byClass(tree, 'paper-lib-rows'), node => hasClass(node, 'paper-lib-window-spacer'))
+const spacerHeights = tree => rowSpacers(tree).map(node => parseInt(node.props.style.height, 10))
+const assertWindowGeometry = (tree, total) => {
+  const count = libRows(tree).length
+  const heights = spacerHeights(tree)
+  assert.equal(heights.reduce((sum, h) => sum + h, 0) + count * 28, total * 28, '上下 spacer + 挂载行高必须恒等于全库总高')
+  const windowOffset = heights.length === 2 ? heights[0] / 28 : 0
+  const expectedBottom = (total - (windowOffset + count)) * 28
+  assert.equal(heights[heights.length - 1], expectedBottom, '底部 spacer 与剩余未挂载条数一致')
+  return windowOffset
+}
+
+test('列表接近已加载末尾自动加载下一页，不再显示「加载更多」按钮', async t => {
+  const total = 200
+  const { render, calls } = await openLibrary(t, { items: makePagedRows(total) })
+  assert.equal(libRows(render()).length, 50, '首屏只挂载第一页 50 条')
+  assert.equal(textOf(render()).includes('加载更多'), false, '加载更多按钮已移除')
+  const scroll = async top => {
+    byClass(render(), 'paper-lib-rows').props.onScroll({ currentTarget: { scrollTop: top, clientHeight: 500 } })
+    for (let i = 0; i < 4; i++) { await settle(); render() }
+  }
+  await scroll(100)
+  assert.equal(libRows(render()).length, 50, '离已加载末尾还远时不预取')
+  await scroll(450)
+  assert.equal(libRows(render()).length, 100, '接近已加载行末尾 600px 内自动追加下一页')
+  const nextReq = calls.find(call => call.path === '/library' && new URLSearchParams(call.query).get('offset') === '50')
+  assert.ok(nextReq, '自动加载按 offset=50, limit=50 请求')
+  assert.equal(new URLSearchParams(nextReq.query).get('limit'), '50')
+})
+
+test('向下滚动裁掉上方与加载方向相背的整页旧条目，spacer 补高且窗口刷新不缩回首页', async t => {
+  const total = 400
+  const { client, render } = await openLibrary(t, { items: makePagedRows(total) })
+  const scroll = async top => {
+    byClass(render(), 'paper-lib-rows').props.onScroll({ currentTarget: { scrollTop: top, clientHeight: 500 } })
+    for (let i = 0; i < 4; i++) { await settle(); render() }
+  }
+  for (let top = 450; top <= 9600; top += 380) await scroll(top)
+  let tree = render()
+  const rows = libRows(tree)
+  const heights = spacerHeights(tree)
+  assert.ok(heights.length >= 1 && heights[0] > 0, '向下滚深后上方已裁掉旧条目，出现非零顶部 spacer')
+  const windowOffset = assertWindowGeometry(tree, total)
+  assert.ok(rows.length <= 300 && rows.length > 50, `窗口挂载数有界：${rows.length}`)
+  assert.ok(textOf(rows[0]).includes(`T${String(windowOffset).padStart(4, '0')}`), '首条挂载行与 windowOffset 对应')
+  assert.ok(textOf(rows[rows.length - 1]).includes(`T${String(windowOffset + rows.length - 1).padStart(4, '0')}`), '窗口内条目连续无断档')
+
+  // 不带参数的 load()（十几处星标/标签/外部取消注入刷新共用）保持当前窗口。
+  await client.loadLibraryView()
+  for (let i = 0; i < 4; i++) { await settle(); render() }
+  tree = render()
+  assertWindowGeometry(tree, total)
+  const afterHeights = spacerHeights(tree)
+  const afterOffset = afterHeights.length === 2 ? afterHeights[0] / 28 : 0
+  assert.equal(afterOffset, windowOffset, '窗口刷新后起始位置不变')
+  assert.equal(libRows(tree).length, rows.length, '窗口刷新后挂载条数不缩回 50')
+})
+
+test('向上滚动接近窗口上沿自动前插上一页并裁下方相背条目', async t => {
+  const total = 300
+  const { render } = await openLibrary(t, { items: makePagedRows(total) })
+  const scroll = async top => {
+    byClass(render(), 'paper-lib-rows').props.onScroll({ currentTarget: { scrollTop: top, clientHeight: 500 } })
+    for (let i = 0; i < 4; i++) { await settle(); render() }
+  }
+  for (let top = 450; top <= 6200; top += 380) await scroll(top)
+  const beforeSpacers = spacerHeights(render())
+  const beforeOffset = beforeSpacers.length === 2 ? beforeSpacers[0] / 28 : 0
+  assert.ok(beforeOffset > 0, '先滚出非零窗口起点')
+  // 向上滚：离当前已加载行起点（windowOffset*28）600px 以内即前插上一页。
+  const targetTop = beforeOffset * 28 + 300
+  await scroll(beforeOffset * 28 + 1800)
+  await scroll(targetTop)
+  const tree = render()
+  assertWindowGeometry(tree, total)
+  const afterSpacers = spacerHeights(tree)
+  const afterOffset = afterSpacers.length === 2 ? afterSpacers[0] / 28 : 0
+  assert.ok(afterOffset < beforeOffset, `向上自动前插后窗口起点前移：${beforeOffset} -> ${afterOffset}`)
+  assert.ok(textOf(libRows(tree)[0]).includes(`T${String(afterOffset).padStart(4, '0')}`), '前插后首行与全局下标对齐')
 })
 
 test('batch completion bounds concurrency, survives a failed paper and rejects a duplicate start', { timeout: 10000 }, async t => {
