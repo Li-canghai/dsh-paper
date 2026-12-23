@@ -689,6 +689,15 @@ test('文件选择框的按钮被显式重画，不落回浏览器原生方框',
     '两个 file input 都得挂 paper-file')
 })
 
+test('书目与引用样式弹窗在窄栏不被长样式名撑宽，标签不逐字换行', () => {
+  const css = styleSheet()
+  const card = ruleOf(css, '.paper-biblio-backdrop>.paper-dialog')
+  assert.match(card, /min-width\s*:\s*0/, 'min-width:0 覆盖 flex 子项 auto 最小宽度')
+  assert.match(card, /max-width\s*:\s*min\(420px,100%\)/, '宽度上限随窄栏内容宽收缩')
+  assert.match(ruleOf(css, '.paper-biblio-label'), /white-space\s*:\s*nowrap/)
+  assert.match(ruleOf(css, '.paper-biblio-field>*:not(.paper-biblio-label)'), /min-width\s*:\s*0/)
+})
+
 /**
  * 样式表是模板字符串，**串内任何反引号都会提前闭合它**（PITFALLS 100c）。
  *

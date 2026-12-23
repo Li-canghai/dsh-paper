@@ -52,3 +52,22 @@ test('export dialog generates the selected format and exposes the actual downloa
   assert.equal(nodes(tree).find(node => node.type === 'a').props.href, url)
   assert.match(text(field(tree, '导出预览')), /TY  - JOUR/)
 })
+
+test('styles dialog uses narrow-safe field rows while keeping the shared paper-dialog class', async t => {
+  const React = createReactStub(), { client } = loadClient(React)
+  stubClientFetch(t, { '/citation-styles': () => ({ selected: 'gbt', installed: { key: 'gbt' }, locale: 'zh-CN',
+    styles: [{ key: 'gbt', title: 'China National Standard GB/T 7714-2015 (numeric)' }], locales: ['zh-CN'] }) })
+  const render = () => React.render(client.BibliographyDialog, { mode: 'styles', onClose() {} })
+  render()
+  await button(render(), '刷新样式列表').props.onClick()
+  for (let i = 0; i < 5 && !field(render(), 'CSL 样式'); i++) await new Promise(resolve => setImmediate(resolve))
+  const tree = render()
+  const nodesList = nodes(tree)
+  const backdrop = nodesList.find(node => typeof node.props?.className === 'string' && node.props.className.split(/\s+/).includes('paper-dialog-backdrop'))
+  assert.ok(backdrop?.props.className.split(/\s+/).includes('paper-biblio-backdrop'))
+  const section = nodesList.find(node => node.props?.role === 'dialog')
+  assert.equal(section?.props.className, 'paper-dialog', '保留通用 paper-dialog 精确类名，兼容弹窗辅助查询')
+  const label = nodesList.find(node => node.props?.className === 'paper-biblio-label' && text(node) === 'CSL 样式')
+  assert.ok(label, 'CSL 样式标签包在独立 span 里，不做会被挤压逐字换行的裸 flex 文本')
+  assert.ok(field(tree, 'CSL 样式'))
+})
