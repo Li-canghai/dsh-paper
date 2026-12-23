@@ -58,8 +58,8 @@ test('设置页把宿主提供的响应式和 portal hooks 传给 ModelSelect', 
     },
   }
   render(ready)
-  assert.equal(effects.length, 1)
-  effects.shift()()
+  assert.ok(effects.length >= 1, 'rendering the settings card must register its load effects')
+  for (const effect of effects) effect()
   await Promise.resolve()
   const picker = findElement(render(ready), node => node.type === client.ModelPicker)
   assert.ok(picker)

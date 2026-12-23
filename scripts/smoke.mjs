@@ -86,7 +86,7 @@ vm.runInNewContext(readFileSync(new URL('../lib/client.js', import.meta.url), 'u
   window: { __ModuleLoader__: { load(definition) { clientModule = definition } }, location: { origin: 'http://127.0.0.1' } },
   document: { createElement() { return { dataset: {}, remove() {} } }, head: { appendChild(style) { styles.push(style) } } },
   fetch() { throw new Error('client must not fetch during registration') },
-  URL, Request, Response, AbortController, setInterval, clearInterval, console,
+  URL, Request, Response, AbortController, setInterval, clearInterval, setTimeout, clearTimeout, console,
 })
 // 🔴 React 替身直接用 test/helpers.mjs 里的那一份，不在这里另抄：抄出来的 `useState() {}`
 // 返回 undefined，任何被**渲染**到、又带 state 的组件（设置页三分区就是）会当场抛
@@ -146,19 +146,27 @@ if (glyph?.type !== 'svg' || glyph.props.width !== 18 || glyph.props.height !== 
   throw new Error('settings.section.icon must render a glyph at the requested size')
 }
 // 设置面（D190/m3）是三分区：门面卡常驻页首，胶囊标签栏三签，卡片按签归位。
-// 必须经替身的 render() 取树 —— hook 槽按组件分，直接调组件函数拿不到 useState 的持久状态。
 const renderConfig = () => React.render(settingsSection.component, {})
-const tabListOf = tree => tree.children.filter(Boolean).find(child => child?.props?.role === 'tablist')
+// 必须经替身的 render() 取树 —— hook 槽按组件分，直接调组件函数拿不到 useState 的持久状态。
+const nodesOf = tree => [tree, ...(Array.isArray(tree?.children) ? tree.children.flatMap(nodesOf) : [])].filter(node => node !== null && typeof node === 'object')
+const tabListOf = tree => nodesOf(tree).find(child => child?.props?.role === 'tablist')
+const pageOf = tree => nodesOf(tree).find(child => String(child?.props?.className ?? '').split(' ').includes('paper-settings-rows'))
 const settingsTree = renderConfig()
-const parts = settingsTree.children.filter(Boolean)
+const topParts = settingsTree.children.filter(Boolean)
+const settingsPages = topParts.find(child => String(child?.props?.className ?? '').split(' ').includes('paper-settings-pages'))
+const settingsPage = pageOf(settingsTree)
+const readingCards = settingsPage?.children?.filter(Boolean).map(card => card?.props?.key).join(',')
 const tabNames = () => String(tabListOf(settingsTree)?.children?.filter(Boolean).map(tab => tab.props['data-tab']).join(','))
 if (settingsTree?.props?.className !== 'paper-config'
   || settingsTree?.props?.['data-dsh-paper-config'] !== true
-  || parts.length !== 4
-  || parts[0]?.props?.key !== 'intro'
+  || topParts.length !== 3
+  || topParts[1] !== tabListOf(settingsTree)
+  || topParts[0]?.props?.key !== 'intro'
+  || settingsPages === undefined
   || tabNames() !== 'reading,parse,translate'
-  || parts[2]?.props?.key !== 'reader-scheme'
-  || parts[3]?.props?.key !== 'reader') {
+  || settingsPage?.props?.key !== 'reading'
+  || settingsPage?.props?.role !== 'tabpanel'
+  || readingCards !== 'reader-scheme,reader') {
   throw new Error('paper settings must render the facade card, the three-tab bar and the reading pane')
 }
 // 卡片仍从闭包拿到各自的 api：切到某签再渲染，只取那一签带 api 的卡。
@@ -166,11 +174,13 @@ const cardsOfTab = value => {
   const tab = tabListOf(renderConfig()).children.filter(Boolean).find(button => button.props['data-tab'] === value)
   if (tab === undefined) throw new Error(`settings tab ${value} was not rendered`)
   tab.props.onClick()
-  return renderConfig().children.filter(Boolean).filter(part => part?.props?.api !== undefined)
+  const page = pageOf(renderConfig())
+  if (page === undefined) throw new Error(`settings tab ${value} has no active pane`)
+  return page.children.filter(Boolean).filter(part => part?.props?.api !== undefined)
 }
 const parseCards = cardsOfTab('parse')
 const translateCards = cardsOfTab('translate')
-const readerCard = parts[3]
+const readerCard = settingsPage.children.filter(Boolean).find(card => card?.props?.key === 'reader')
 if (parseCards.map(card => card.props.key).join(',') !== 'parse,mineru,renderer'
   || translateCards.map(card => card.props.key).join(',') !== 'translate,glossary'
   || readerCard?.props?.section !== 'reader') {
