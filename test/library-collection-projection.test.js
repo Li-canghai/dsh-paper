@@ -76,3 +76,17 @@ test('集合成员变了，投影必须跟上（不能只看代数）', async t 
   const after = await catalog.view({ selection: { kind: 'collection', name: 'other' }, limit: 20 })
   assert.equal(after.total, COUNT, '集合成员改动后投影没跟上 —— collection_members 没重写')
 })
+
+test('分页 limit 超过 100 不被截断，lite 模式省略 facets 且缓存不改变计数', async t => {
+  const { catalog } = await fixture(t)
+  const full = await catalog.view({ selection: { kind: 'view', name: 'all' }, limit: 200, offset: 0 })
+  assert.equal(full.items.length, 200, '窗口刷新请求 200 条不应被内部 100 上限截断')
+  assert.ok(full.counts && typeof full.counts.all === 'number', '非 lite 模式照旧带左栏计数')
+  const lite = await catalog.view({ selection: { kind: 'view', name: 'all' }, limit: 50, offset: 50, lite: true })
+  assert.equal(lite.items.length, 50)
+  assert.equal(lite.total, COUNT)
+  assert.equal(lite.counts, undefined, 'lite 模式不重算也不回传左栏 facets')
+  assert.equal(lite.scopes, undefined)
+  const cached = await catalog.view({ selection: { kind: 'view', name: 'all' }, limit: 20 })
+  assert.deepEqual(cached.counts, full.counts, 'facets 缓存命中时计数与首次一致')
+})

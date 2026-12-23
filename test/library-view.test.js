@@ -1684,12 +1684,13 @@ test('列表接近已加载末尾自动加载下一页，不再显示「加载�
     for (let i = 0; i < 4; i++) { await settle(); render() }
   }
   await scroll(100)
-  assert.equal(libRows(render()).length, 50, '离已加载末尾还远时不预取')
-  await scroll(450)
-  assert.equal(libRows(render()).length, 100, '接近已加载行末尾 600px 内自动追加下一页')
+  assert.equal(libRows(render()).length, 100, '预取跑道（1400px）覆盖首屏时自动缓冲下一页')
+  await scroll(900)
+  assert.equal(libRows(render()).length, 150, '跑道低于阈值时自动再补一页维持缓冲')
   const nextReq = calls.find(call => call.path === '/library' && new URLSearchParams(call.query).get('offset') === '50')
   assert.ok(nextReq, '自动加载按 offset=50, limit=50 请求')
   assert.equal(new URLSearchParams(nextReq.query).get('limit'), '50')
+  assert.equal(new URLSearchParams(nextReq.query).get('lite'), '1', '相邻页加载走 lite=1 跳过全库 facets 统计')
 })
 
 test('向下滚动裁掉上方与加载方向相背的整页旧条目，spacer 补高且窗口刷新不缩回首页', async t => {
