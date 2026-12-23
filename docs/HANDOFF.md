@@ -8,7 +8,7 @@ DSH 支持范围为 >=0.3.0-rc.1 <=0.9.0-rc.1，上限仅预留。路由使用 c
 
 2026-12-23 双版本兼容：实际发布宿主 `0.3.0-rc.5`（`42235f1263a2e7bd2e07617d27f498dcbb77a261`）、`0.4.0-alpha.1`（`e018ed8b99eca2bef24dcd5299146e4e9ab002c4`）。Alpha 原生 ModelSelect 添加 `useProjection('agentTeam', selector)`，文献设置无会话，按该 hook 契约向 selector 提供缺省值。相关主题 [e15a570](https://github.com/Nwflower/dsh-claude-style/commit/e15a570dedd863dbbd781b89a454037ad1698625) 的外部 model-picker 仍接受同一 directory/store/select；独立模式保持不变。右栏本机选文件/目录以 workingDirectory 投影为先，原始 cwd 为后，不使用远端 cwd。Schemastery peer/显式契约补上 Alpha 的 3.20.2-alpha.3，宿主兼容区间未变、npm 包版本未递增。
 
-Alpha 的原生会话删除由宿主（或调用宿主预留 API 的主题/管理插件）拥有；本插件现有 `pruneStaleSelections` 根据 `sessionPersistence.stat(id)` 清理已不存在会话的选择条目，读取失败保留，论文资产与其他会话关联保留。上游预留删除期间 stat 仍可查，删除提交后才返回 undefined；这里不实现另一套删除或清理宿主投影文件。Alpha 新辅助翻译任务处理会话内容，文献设置、术语表、整篇/选区翻译队列继续独立；订阅上游的新 request-finish/compactRange/pruner/队列唤醒与论文自己的 prepared LLM/解析 job 不是同一层，本插件未挂这些旧事件，也不接管该功能。
+Alpha 的原生会话删除由宿主（或调用宿主预留 API 的主题/管理插件）拥有；本插件现有 `pruneStaleSelections` 根据 `sessionPersistence.stat(id)` 清理已不存在会话的选择条目，读取失败保留，论文资产与其他会话关联保留。上游预留删除期间 stat 仍可查，删除提交后才返回 undefined；这里不实现另一套删除或清理宿主投影文件。Alpha 新辅助翻译任务处理会话内容，文献设置、术语表、整篇/选区翻译队列继续独立；订阅上游的新 request-finish/compactRange/pruner/队列唤醒与论文自己的 prepared LLM/解析 job 不是同一层，本插件未挂这些旧事件，也不接管该功能。两版 jobs-local 均以 kind 加 randomUUID 派生后缀生成 JobId；门面保留每次插件启动固定的 bootNonce 命名空间，以兼容旧宿主和历史编号。
 
 本地论文库把 PDF 解析成可检索、引用和对照阅读的内容。排查译文缺失时，依次核对所选内容块、论文租约和译文落盘。
 
@@ -22,7 +22,7 @@ Alpha 的原生会话删除由宿主（或调用宿主预留 API 的主题/管�
 
 ## 验证
 
-- 双版本兼容本地实测（Linux、Node 24.24.0）：各自安装精确发布的 host 工具/会话/投影/native + PTC 闭包，运行 `npm run check`，两组各 2171 项、2167 通过、4 跳过、0 失败；含源与产物同步、语法、冒烟及原生/PTC 中止回执。两组真实发布的原生 ModelSelect 与 React 19.3.1/JSDOM 29.1.1 运行 `node --test test/native-model-selector.integration.mjs`，点击打开菜单选择另一模型、选择明确推理力度、路由写入及回显通过。原客户端接 Alpha 同一测试因 useProjection 缺失报 TypeError。双版本静态预检 declared / structural / contract / docs 均 pass；普通 npm semver 核对两版 Schemastery peer 均满足。Provider 和设计系统展示使用测试夹具；未部署真实 Desktop。新增 Windows Node 24 双宿主 CI 门禁，旧 rc.1 与原平台 PDF 车道保留。
+- 双版本兼容本地实测（Linux、Node 24.24.0）：各自安装精确发布的 host 工具/会话/投影/native + PTC 闭包，运行 `npm run check`，两组各 2171 项、2167 通过、4 跳过、0 失败；含源与产物同步、语法、冒烟及原生/PTC 中止回执。两组真实发布的原生 ModelSelect 与 React 19.3.1/JSDOM 29.1.1 运行 `node --test test/native-model-selector.integration.mjs`，点击打开菜单选择另一模型、选择明确推理力度、路由写入及回显通过。原客户端接 Alpha 同一测试因 useProjection 缺失报 TypeError。双版本静态预检 declared / structural / contract / docs 均 pass；普通 npm semver 核对两版 Schemastery peer 均满足。Provider 和设计系统展示使用测试夹具；未部署真实 Desktop。新增 Windows Node 24 双宿主 CI 门禁，旧 rc.1 与原平台 PDF 车道保留。空壳锁回归以真实目录 mtime 和受控判定时钟确认 249ms 拒绝、251ms 接管，不使用 CI 实际耗时推断租约判据。
 
 - 在插件目录分别运行 `node --test test/gloss.test.js` 和 `node --test test/reader-view.test.js`，验证分句顺序、时长无关的即时派发、迟到回复和取消。仓库根的 `node Plugins/dsh-model/scripts/benchmark-hymt.mjs --suite GA` 实测本机单次翻译及整篇回归。
 
