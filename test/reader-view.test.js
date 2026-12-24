@@ -82,7 +82,7 @@ async function panel(t, documents, { openFailed = false, readerBlocks = null } =
   await addPdfThroughForm(render, 'C:\\p\\seed.pdf')
   const withTabInfo = expanded => React.render(Panel, {
     sessionId: 'session-reader',
-    useSessions: selector => selector({ byId: {} }),
+    useSessions: selector => selector({ byId: {} }), useProjection: (_key, select) => select(undefined),
     useTabInfo: () => ({ sidebar: { expanded } }),
   })
   return { render, withTabInfo, calls }
@@ -378,7 +378,7 @@ async function openPaper(t, { expanded = false, blocks } = {}) {
   const { Panel } = mountPaperPanel(client, React, { sessionId: 'session-18' })
   const props = {
     sessionId: 'session-18',
-    useSessions: selector => selector({ byId: {} }),
+    useSessions: selector => selector({ byId: {} }), useProjection: (_key, select) => select(undefined),
     useTabInfo: () => ({ sidebar: { expanded } }),
   }
   const render = () => React.render(Panel, props)
@@ -524,7 +524,7 @@ async function openMarkedPaper(t, opts = {}) {
   const props = {
     sessionId: 'session-19',
     inputActions: opts.inputActions,
-    useSessions: selector => selector({ byId: {} }),
+    useSessions: selector => selector({ byId: {} }), useProjection: (_key, select) => select(undefined),
     useTabInfo: () => ({ sidebar: { expanded } }),
   }
   const render = () => React.render(Panel, props)
@@ -1328,7 +1328,7 @@ async function openDiscussedPaper(t, { threads = [], blocks, expanded = false, s
     '/open': () => ({ opened: true, translation: { started: true } }),
   })
   const { Panel } = mountPaperPanel(client, React, { sessionId: 'session-20' })
-  const props = { sessionId: 'session-20', useSessions: selector => selector({ byId: {} }), useTabInfo: () => ({ sidebar: { expanded } }) }
+  const props = { sessionId: 'session-20', useSessions: selector => selector({ byId: {} }), useProjection: (_key, select) => select(undefined), useTabInfo: () => ({ sidebar: { expanded } }) }
   const render = () => React.render(Panel, props)
   await seedPaper(render, 'C:\\p\\seed.pdf')
   await readerButton(cardOf(render(), A)).props.onClick()

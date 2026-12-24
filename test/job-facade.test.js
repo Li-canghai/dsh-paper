@@ -3,7 +3,7 @@ import test from 'node:test'
 
 import { createJobFacade } from '../lib/job-facade.js'
 
-/** 假宿主服务:计数器从 1 开始(与真实宿主一样,进程重启就归零),并记录每次调用。 */
+/** 假宿主服务模拟旧版计数型 JobId（重启归零），并记录每次调用。 */
 function fakeJobs() {
   const calls = []
   const attached = []

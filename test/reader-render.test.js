@@ -399,7 +399,7 @@ test('阅读器正文渲染成 MarkdownText,而不是自己画的', async t => {
   }
   globalThis.ResizeObserver = FakeResizeObserver
   t.after(() => { delete globalThis.ResizeObserver })
-  const props = { sessionId: 'session-render', useSessions: selector => selector({ byId: {} }), useTabInfo: () => ({ sidebar: { expanded: true } }) }
+  const props = { sessionId: 'session-render', useSessions: selector => selector({ byId: {} }), useProjection: (_key, select) => select(undefined), useTabInfo: () => ({ sidebar: { expanded: true } }) }
   const render = () => React.render(Panel, props)
   const main = tree => tree.children.find(child => child?.props?.className === 'paper-scroll')
   const cards = tree => main(tree).children.filter(Boolean).filter(child => child.props?.['data-paper-id'])
@@ -542,7 +542,7 @@ test('单栏双语档渲染出来只有一张图(渲染层真的照着 drawFigur
   }
   globalThis.ResizeObserver = FakeResizeObserver
   t.after(() => { delete globalThis.ResizeObserver })
-  const props = { sessionId: 'session-figure', useSessions: selector => selector({ byId: {} }), useTabInfo: () => ({ sidebar: { expanded: true } }) }
+  const props = { sessionId: 'session-figure', useSessions: selector => selector({ byId: {} }), useProjection: (_key, select) => select(undefined), useTabInfo: () => ({ sidebar: { expanded: true } }) }
   const render = () => React.render(Panel, props)
   const main = tree => tree.children.find(child => child?.props?.className === 'paper-scroll')
   const cards = tree => main(tree).children.filter(Boolean).filter(child => child.props?.['data-paper-id'])
@@ -647,7 +647,7 @@ test('图注里的公式进 MarkdownText，星号仍按纯文本显示（端到�
   })
   globalThis.ResizeObserver = class { observe() { return undefined } disconnect() {} }
   t.after(() => { delete globalThis.ResizeObserver })
-  const props = { sessionId: 'session-caption-math', useSessions: selector => selector({ byId: {} }), useTabInfo: () => ({ sidebar: { expanded: true } }) }
+  const props = { sessionId: 'session-caption-math', useSessions: selector => selector({ byId: {} }), useProjection: (_key, select) => select(undefined), useTabInfo: () => ({ sidebar: { expanded: true } }) }
   const render = () => React.render(Panel, props)
   const main = tree => tree.children.find(child => child?.props?.className === 'paper-scroll')
   const cards = tree => main(tree).children.filter(Boolean).filter(child => child.props?.['data-paper-id'])

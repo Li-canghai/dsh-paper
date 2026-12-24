@@ -155,6 +155,20 @@ test('the folder button picks a directory, scans with the minted grant, and disa
   assert.deepEqual(picksRow(render).map(button => button.props.disabled), [false, false])
 })
 
+test('local pickers use the current directory projection, never the remote host path, then the original directory', async t => {
+  const React = createReactStub()
+  const { client } = loadClient(React)
+  const projections = { workingDirectory: 'C:/current', workingDirectoryHost: { id: 'ssh', cwd: '/srv/remote' } }
+  const { render } = mountPaperPanel(client, React, { sessionId: 'session-picker', cwd: 'C:/original', projections })
+  const calls = stubClientFetch(t, { '/pick': () => ({ paths: [] }), '/pick-folder': () => ({ dir: '' }), '/state': () => ({}) })
+  await picksRow(render)[0].props.onClick()
+  await picksRow(render)[1].props.onClick()
+  projections.workingDirectory = null
+  await picksRow(render)[0].props.onClick()
+  assert.deepEqual(calls.filter(call => call.path.startsWith('/pick')).map(call => call.body.dir),
+    ['C:/current', 'C:/current', 'C:/original'])
+})
+
 test('cancelling the folder window never sends a scan', async t => {
   const React = createReactStub()
   const { client } = loadClient(React)

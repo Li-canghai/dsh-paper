@@ -38,7 +38,7 @@ test('恢复页签从持久资源地址加载自己的论文，后台页签不�
   })
   const effects=[]
   React.useEffect=(fn,deps)=>{if(deps?.[0]===A||deps?.[0]===B)effects.push(fn)}
-  const renderRestored=(id,visible,Wrapper=Panel)=>React.render(Wrapper,{sessionId:'s',useSessions:selector=>selector({byId:{}}),useTabInfo:()=>({sidebar:{expanded:true},tab:{contentId:address(id),visible,navigation:{address:address(id)}}})})
+  const renderRestored=(id,visible,Wrapper=Panel)=>React.render(Wrapper,{sessionId:'s',useSessions:selector=>selector({byId:{}}),useProjection:(_key,select)=>select(undefined),useTabInfo:()=>({sidebar:{expanded:true},tab:{contentId:address(id),visible,navigation:{address:address(id)}}})})
   client.bridgeSet({documentId:B,page:9,mode:'reader'})
   renderRestored(A,false)
   for(const effect of effects.splice(0))effect()

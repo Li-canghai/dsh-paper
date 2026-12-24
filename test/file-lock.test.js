@@ -7,7 +7,7 @@
  */
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { access, mkdir, rename, writeFile } from 'node:fs/promises'
+import { access, mkdir, rename, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
 
@@ -113,14 +113,16 @@ test('没有 owner 记录的锁目录不能被当成"活着的持有者"干等',
   // 直接造一个空壳：目录存在、里面什么都没有。这正是 rmdir 撞 ENOTEMPTY 之后的形态。
   await mkdir(path)
   assert.equal(await hasOwner(path), false, '前提：这个目录里没有 owner')
-  const started = Date.now()
-  const lease = await acquireFileLock(path, { ...FAST, attempts: 40, retryMs: 20 })
-  const waited = Date.now() - started
+  // 以真实目录 mtime 为基准控制判定时钟，不把 CI 磁盘与调度延迟算进租约年龄。
+  // 宽限期内不驱逐正在建立 owner 的目录；宽限期后一次尝试即接管，无须等满 600ms。
+  const { mtimeMs } = await stat(path)
+  let now = mtimeMs + 249
+  t.mock.method(Date, 'now', () => now)
+  assert.equal(await acquireFileLock(path, { ...FAST, attempts: 1, skipBusy: true }), null)
+  assert.equal(await hasOwner(path), false)
+  now = mtimeMs + 251
+  const lease = await acquireFileLock(path, { ...FAST, attempts: 1 })
   await lease.assertOwned()
-  // 旧实现把空壳按目录 mtime 当成"刚建的活锁"，干等整个租约（FAST 下 600ms，
-  // 生产 30 秒），于是 40 × 20ms = 800ms 的重试预算耗尽后失败。
-  // 修好之后走 250ms（小租约下跟 FAST 缩小）的宽限期，宽限期一过就接管。
-  assert.ok(waited < FAST.staleMs, '空壳应当在一个宽限期内被接管，而不是干等整个租约：实际等了 ' + waited + 'ms')
   await lease.release()
 })
 

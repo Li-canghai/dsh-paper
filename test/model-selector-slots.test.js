@@ -34,6 +34,7 @@ test('设置页把宿主提供的响应式和 portal hooks 传给 ModelSelect', 
     assert.equal(props.useDocumentPortal, owner.useDocumentPortal)
     assert.equal(props.useMobile(), true)
     assert.equal(props.useDocumentPortal(), Portal)
+    assert.equal(props.useProjection('agentTeam', team => team?.enabled === true), false)
     assert.equal(props.renderSlot('conversation.input.model.label', {}, { fallback: noEntry }), noEntry)
     assert.equal(props.renderSlot('conversation.input.model.suffix', {}), null)
     return React.createElement('button', {}, '原生模型选择器')

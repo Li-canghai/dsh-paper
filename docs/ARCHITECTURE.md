@@ -387,6 +387,8 @@ Markdown 不在了则保留盘上那份而不是删掉。判据与块缓存的 f
 | 模型 | 宿主默认 | 设置页用**宿主的模型选择器**选 provider / 模型 / 推理强度（D216）；没钉过就跟随宿主默认 agent 模型 |
 | 术语表 | 空 | 全局一份（`runtime/dsh-paper/glossary.json`），**只影响之后的翻译** |
 
+宿主 0.4.0-alpha.1 的辅助任务 `translation` 属于会话内容翻译，默认辅助模型及力度策略与文献块、术语表、局部重译和本地推理并发不是同一项设置。本插件继续以 `translationModel` 为唯一文献选路；两个宿主版本均把选定模型的能力与完整 `prepared.config` 交给同一翻译链。设置页复用原生 ModelSelect 时表示一次全库选路而不是某个 Session，故其 `useProjection` 对 Team 返回缺省值；Claude Style 的独立 controls 注册仍使用同一目录。
+
 - 🔴 **`/open` 绝不因翻译失败而失败**：打开是主路径，翻译是副产物。设置关着（`reason: 'auto-off'`）、
   宿主没有可用 llm（`reason: 'no-llm'`）、队列拒重复入队、模型解析不到 —— 一律 200，
   失败原因走 `translation.reason` 由阅读器显示。`started: true` 才代表真的排上了。

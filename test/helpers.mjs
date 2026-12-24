@@ -514,7 +514,7 @@ export function stubClientFetch(t, handlers) {
  * empty snapshot — suites seed `/state` through a user action that ends in
  * `refresh()` (see {@link addPdfThroughForm}).
  */
-export function mountPaperPanel(client, React, { sessionId = 'session-1', dshLocale = 'zh' } = {}) {
+export function mountPaperPanel(client, React, { sessionId = 'session-1', dshLocale = 'zh', cwd, projections = {} } = {}) {
   const panels = new Map()
   const tabs = []
   const cards = []
@@ -536,7 +536,7 @@ export function mountPaperPanel(client, React, { sessionId = 'session-1', dshLoc
   }
   client.apply(ctx)
   const Panel = panels.get('dsh-paper')
-  const props = { sessionId, useSessions: selector => selector({ byId: {} }) }
+  const props = { sessionId, useSessions: selector => selector({ byId: { [sessionId]: { cwd } } }), useProjection: (key, select) => select(projections[key]) }
   const render = () => React.render(Panel, props)
   return { Panel, render, tree: render(), cards, panels, tabs }
 }
@@ -593,7 +593,7 @@ export function mountBothPanels(client, { sessionId = 'session-1' } = {}) {
   const ReactLib = createReactStub()
   const ReactPanel = createReactStub()
   const libProps = { ...face, useSessions: selector => selector({ byId: {} }) }
-  const panelProps = { sessionId, useSessions: selector => selector({ byId: {} }) }
+  const panelProps = { sessionId, useSessions: selector => selector({ byId: {} }), useProjection: (_key, select) => select(undefined) }
   return {
     client,
     opened,

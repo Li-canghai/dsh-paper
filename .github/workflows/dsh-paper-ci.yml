@@ -134,3 +134,54 @@ jobs:
             node --test --test-name-pattern $case test/open-reader.test.js
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+
+  host-compatibility:
+    name: Host compatibility / ${{ matrix.host }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: 0.3.0-rc.5
+            cordis: 4.2.1
+            loader: 1.2.1
+            schema: 3.20.1
+          - host: 0.4.0-alpha.1
+            cordis: 4.2.2-alpha.3
+            loader: 1.2.2-alpha.3
+            schema: 3.20.2-alpha.3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --legacy-peer-deps --no-audit --no-fund
+      - name: Install exact released host and client fixtures
+        shell: pwsh
+        env:
+          HOST_VERSION: ${{ matrix.host }}
+          CORDIS_VERSION: ${{ matrix.cordis }}
+          LOADER_VERSION: ${{ matrix.loader }}
+          SCHEMA_VERSION: ${{ matrix.schema }}
+        run: |
+          $packages = @(
+            'dsh-tools', 'dsh-tool-registry-native', 'dsh-tool-registry-ptc',
+            'dsh-system-prompt', 'dsh-session', 'dsh-session-data',
+            'dsh-session-projection', 'dsh-ptc-runtime', 'dsh-client-ui-model-selection',
+            'dsh-client-store'
+          ) | ForEach-Object { "@deepseek-ai/$_@${env:HOST_VERSION}" }
+          $fixtures = @($packages) + @(
+            "@deepseek-ai/cordis@${env:CORDIS_VERSION}",
+            "@deepseek-ai/cordis-plugin-loader@${env:LOADER_VERSION}",
+            "@deepseek-ai/cordis-plugin-include@${env:LOADER_VERSION}",
+            "@deepseek-ai/schemastery@${env:SCHEMA_VERSION}",
+            'react@19.3.1', 'react-dom@19.3.1', 'jsdom@29.1.1'
+          )
+          npm install --no-save --package-lock=false --no-audit --no-fund @fixtures --registry=https://registry.npmjs.org
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node -e "if (require('@deepseek-ai/dsh-tools/package.json').version !== process.env.HOST_VERSION || require('@deepseek-ai/dsh-client-ui-model-selection/package.json').version !== process.env.HOST_VERSION) process.exit(1)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Full source, syntax and test checks
+        run: npm run check
+      - name: Published native ModelSelect through paper settings
+        run: node --test test/native-model-selector.integration.mjs
