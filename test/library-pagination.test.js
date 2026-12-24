@@ -174,17 +174,18 @@ test('adjacent prefetch fills the whole runway in one request and computes each 
   assert.equal(libraryPrefetchPlan({ offset: 0, count: 50, total: 1000, top: 20000, viewH: 500, direction: 1 }).limit, 400, 'a far jump uses the server page cap in one request instead of many small round trips')
 })
 
-test('window trimming waits outside both sides, keeps the prefetch runway, and never drops below one page', () => {
-  const early = libraryWindowTrim({ offset: 0, count: 150, top: 1200, viewH: 500 })
-  assert.deepEqual(early, { offset: 0, count: 150, droppedHead: 0, droppedTail: 0 }, 'do not trim inside the runway while the user is still moving')
-  const trimmed = libraryWindowTrim({ offset: 0, count: 150, top: 700, viewH: 500 })
-  assert.deepEqual(trimmed, { offset: 0, count: 100, droppedHead: 0, droppedTail: 50 })
-  assert.ok(trimmed.count - Math.ceil((700 + 500) / 28) >= 50, 'still at least 50 rows of downward runway after trimming')
-  const bounded = libraryWindowTrim({ offset: 0, count: 100, top: 50000, viewH: 500 })
-  assert.equal(bounded.count, 50, 'one page always stays mounted')
-  assert.equal(bounded.offset, 50)
-  const both = libraryWindowTrim({ offset: 0, count: 300, top: 3000, viewH: 500 })
-  assert.deepEqual(both, { offset: 50, count: 150, droppedHead: 50, droppedTail: 100 }, 'far away rows are dropped by whole pages on both sides at once, keeping runway rounding slack')
+test('window trimming only recycles the side behind motion and never reclaims the downward runway', () => {
+  const pausedDown = libraryWindowTrim({ offset: 0, count: 150, top: 700, viewH: 500, direction: 1 })
+  assert.deepEqual(pausedDown, { offset: 0, count: 150, droppedHead: 0, droppedTail: 0 },
+    'pausing while moving down must keep every prefetched row below the viewport')
+  const deepDown = libraryWindowTrim({ offset: 0, count: 200, top: 3000, viewH: 500, direction: 1 })
+  assert.deepEqual(deepDown, { offset: 50, count: 150, droppedHead: 50, droppedTail: 0 },
+    'downward trimming only removes whole pages above the viewport')
+  const bounded = libraryWindowTrim({ offset: 0, count: 100, top: 50000, viewH: 500, direction: 1 })
+  assert.deepEqual(bounded, { offset: 50, count: 50, droppedHead: 50, droppedTail: 0 }, 'one page always stays mounted')
+  const pausedUp = libraryWindowTrim({ offset: 0, count: 150, top: 700, viewH: 500, direction: -1 })
+  assert.deepEqual(pausedUp, { offset: 0, count: 100, droppedHead: 0, droppedTail: 50 })
+  assert.ok(pausedUp.count - Math.ceil((700 + 500) / 28) >= 50, 'still at least 50 rows of upward runway after trimming')
 })
 
 test('prepending a page keeps mounted rows under the viewport without overcompensating inside the leading spacer', () => {

@@ -1780,6 +1780,43 @@ test('同一帧内连续滚动只处理一次，停顿后才成页裁剪', async
   assert.ok(textOf(libRows(render())[0]).includes('T0000'), '裁剪不移动窗口头')
 })
 
+test('向下滚动中停顿只回收视口上方，继续下滑不会掉进未加载空白区', async t => {
+  const previous = globalThis.requestAnimationFrame
+  const frames = []
+  globalThis.requestAnimationFrame = callback => { frames.push(callback); return frames.length }
+  t.after(() => {
+    if (previous === undefined) delete globalThis.requestAnimationFrame
+    else globalThis.requestAnimationFrame = previous
+  })
+  const { render, calls } = await openLibrary(t, { items: makePagedRows(400) })
+  const node = { scrollTop: 0, clientHeight: 500 }
+  const scroll = top => {
+    node.scrollTop = top
+    byClass(render(), 'paper-lib-rows').props.onScroll({ currentTarget: node })
+  }
+  const paintFrame = async () => {
+    assert.equal(frames.length, 1, '一帧只排一个回调')
+    frames.shift()()
+    for (let i = 0; i < 4; i++) { await settle(); render() }
+  }
+  scroll(900)
+  await paintFrame()
+  assert.equal(libRows(render()).length, 150, '第一次下滑就把向下跑道补到两页')
+  await new Promise(resolve => setTimeout(resolve, 180))
+  const paused = render()
+  assert.equal(libRows(paused).length, 150, '向下停顿期间不能裁掉视口下方的预取跑道')
+  assert.ok(textOf(libRows(paused)[149]).includes('T0149'), '最后一条预取行仍在挂载窗口内')
+  const adjacent = calls.filter(call => call.path === '/library' && new URLSearchParams(call.query).get('lite') === '1')
+  assert.deepEqual(adjacent.map(call => Number(new URLSearchParams(call.query).get('offset'))), [50, 100],
+    '停顿没有让窗口后退，也没有重新请求已经加载的页')
+  scroll(2500)
+  await paintFrame()
+  assert.equal(libRows(render()).length, 160, '恢复下滑时沿现有跑道继续追加，不出现空窗')
+  const resumed = calls.filter(call => call.path === '/library' && new URLSearchParams(call.query).get('lite') === '1')
+  assert.deepEqual(resumed.map(call => Number(new URLSearchParams(call.query).get('offset'))), [50, 100, 150],
+    '恢复下滑从已加载的 150 条之后继续，不重复请求 runway 内的旧页')
+})
+
 test('向下预取在飞时反向上滑，响应落地后立即改补上一页', async t => {
   const previous = globalThis.requestAnimationFrame
   const frames = []
