@@ -1817,6 +1817,86 @@ test('向下滚动中停顿只回收视口上方，继续下滑不会掉进未�
     '恢复下滑从已加载的 150 条之后继续，不重复请求 runway 内的旧页')
 })
 
+test('深处直接拖动滚动条时持续批量补页，直到视口与底部预取跑道都落在已挂载范围', async t => {
+  const previous = globalThis.requestAnimationFrame
+  const frames = []
+  globalThis.requestAnimationFrame = callback => { frames.push(callback); return frames.length }
+  t.after(() => {
+    if (previous === undefined) delete globalThis.requestAnimationFrame
+    else globalThis.requestAnimationFrame = previous
+  })
+  const total = 4000
+  const { render } = await openLibrary(t, { items: makePagedRows(total) })
+  const node = { scrollTop: 3500 * 28, clientHeight: 500 }
+  byClass(render(), 'paper-lib-rows').props.onScroll({ currentTarget: node })
+  assert.equal(frames.length, 1)
+  frames.shift()()
+  for (let i = 0; i < 80; i++) { await settle(); render() }
+  const tree = render()
+  const rows = libRows(tree)
+  const offset = assertWindowGeometry(tree, total)
+  const viewportBottom = Math.ceil((node.scrollTop + node.clientHeight) / 28)
+  assert.ok(rows.length > 0)
+  assert.ok(offset + rows.length >= viewportBottom,
+    `深处跳转后视口不能落进底部 spacer：已加载到 ${offset + rows.length}，视口底部 ${viewportBottom}`)
+  assert.ok(textOf(rows[0]).includes(`T${String(offset).padStart(4, '0')}`), '窗口首行与顶部 spacer 对应')
+})
+
+test('深处补页在飞时轻微回滑仍补到视口，不因方向反转丢掉眼前的新行', async t => {
+  const previous = globalThis.requestAnimationFrame
+  const frames = []
+  globalThis.requestAnimationFrame = callback => { frames.push(callback); return frames.length }
+  t.after(() => {
+    if (previous === undefined) delete globalThis.requestAnimationFrame
+    else globalThis.requestAnimationFrame = previous
+  })
+  const total = 4000
+  const { render } = await openLibrary(t, { items: makePagedRows(total) })
+  const node = { scrollTop: 3500 * 28, clientHeight: 500 }
+  const baseFetch = globalThis.fetch
+  let releaseGate
+  const gate = new Promise(resolve => { releaseGate = resolve })
+  let held = 0
+  globalThis.fetch = async (url, options) => {
+    const full = String(url)
+    const query = new URLSearchParams(full.includes('?') ? full.slice(full.indexOf('?') + 1) : '')
+    if (full.includes('/library?') && query.get('lite') === '1') {
+      held += 1
+      await gate
+    }
+    return baseFetch(url, options)
+  }
+  try {
+    const scroll = top => {
+      node.scrollTop = top
+      byClass(render(), 'paper-lib-rows').props.onScroll({ currentTarget: node })
+    }
+    scroll(3500 * 28)
+    assert.equal(frames.length, 1)
+    frames.shift()()
+    for (let i = 0; i < 8; i++) await settle()
+    assert.equal(held, 1, '深处补页已进入在飞请求')
+    // 用户尚在已加载窗口下方，只轻微回滑 100px；手势已经反向，但眼前仍是空白。
+    scroll(3500 * 28 - 100)
+    assert.equal(frames.length, 1)
+    frames.shift()()
+    for (let i = 0; i < 4; i++) await settle()
+    assert.equal(held, 1, '反向时仍复用同一在飞任务，不并发请求')
+    releaseGate()
+    for (let i = 0; i < 160; i++) { await settle(); render() }
+    const tree = render()
+    const rows = libRows(tree)
+    const offset = assertWindowGeometry(tree, total)
+    const viewportBottom = Math.ceil((node.scrollTop + node.clientHeight) / 28)
+    assert.ok(offset + rows.length >= viewportBottom,
+      `轻微回滑不能停在空白里：已加载到 ${offset + rows.length}，视口底部 ${viewportBottom}`)
+    assert.ok(textOf(rows[0]).includes(`T${String(offset).padStart(4, '0')}`), '回滑后窗口首行仍与顶部 spacer 对应')
+  } finally {
+    releaseGate()
+    globalThis.fetch = baseFetch
+  }
+})
+
 test('向下预取在飞时反向上滑，响应落地后立即改补上一页', async t => {
   const previous = globalThis.requestAnimationFrame
   const frames = []
