@@ -1706,7 +1706,7 @@ test('向下滚动裁掉上方与加载方向相背的整页旧条目，spacer �
   const heights = spacerHeights(tree)
   assert.ok(heights.length >= 1 && heights[0] > 0, '向下滚深后上方已裁掉旧条目，出现非零顶部 spacer')
   const windowOffset = assertWindowGeometry(tree, total)
-  assert.ok(rows.length <= 300 && rows.length > 50, `窗口挂载数有界：${rows.length}`)
+  assert.ok(rows.length <= 300 && rows.length > 50, `窗口挂载数有界：${rows.length}，spacers=${JSON.stringify(spacerHeights(tree))}，首=${textOf(rows[0] ?? {})}`)
   assert.ok(textOf(rows[0]).includes(`T${String(windowOffset).padStart(4, '0')}`), '首条挂载行与 windowOffset 对应')
   assert.ok(textOf(rows[rows.length - 1]).includes(`T${String(windowOffset + rows.length - 1).padStart(4, '0')}`), '窗口内条目连续无断档')
 
@@ -1742,6 +1742,110 @@ test('向上滚动接近窗口上沿自动前插上一页并裁下方相背条�
   const afterOffset = afterSpacers.length === 2 ? afterSpacers[0] / 28 : 0
   assert.ok(afterOffset < beforeOffset, `向上自动前插后窗口起点前移：${beforeOffset} -> ${afterOffset}`)
   assert.ok(textOf(libRows(tree)[0]).includes(`T${String(afterOffset).padStart(4, '0')}`), '前插后首行与全局下标对齐')
+})
+
+test('同一帧内连续滚动只处理一次，停顿后才成页裁剪', async t => {
+  const previous = globalThis.requestAnimationFrame
+  const frames = []
+  globalThis.requestAnimationFrame = callback => { frames.push(callback); return frames.length }
+  t.after(() => {
+    if (previous === undefined) delete globalThis.requestAnimationFrame
+    else globalThis.requestAnimationFrame = previous
+  })
+  const { render, calls } = await openLibrary(t, { items: makePagedRows(400) })
+  const node = { scrollTop: 0, clientHeight: 500 }
+  const scroll = top => {
+    node.scrollTop = top
+    byClass(render(), 'paper-lib-rows').props.onScroll({ currentTarget: node })
+  }
+  const paintFrame = async () => {
+    assert.equal(frames.length, 1, '一帧只排一个回调')
+    frames.shift()()
+    for (let i = 0; i < 4; i++) { await settle(); render() }
+  }
+  scroll(980); scroll(995); scroll(1000)
+  assert.equal(frames.length, 1, '同一帧的多个 scroll 事件合并')
+  assert.equal(libRows(render()).length, 50, '帧回调前不提交窗口更新')
+  await paintFrame()
+  assert.equal(libRows(render()).length, 150, '一帧内一次批量预取补足两页跑道')
+  const adjacent = calls.filter(call => call.path === '/library' && new URLSearchParams(call.query).get('lite') === '1')
+  assert.equal(adjacent.length, 1, '连续滚动事件只发一次相邻页请求')
+  assert.equal(new URLSearchParams(adjacent[0].query).get('limit'), '100', '两页跑道合并为一个请求')
+  assert.equal(libRows(render()).length, 150, '帧回调中不立即裁剪，避免手势中重排')
+  scroll(400)
+  await paintFrame()
+  assert.equal(libRows(render()).length, 150, '反向上滑后的第一帧仍保留窗口')
+  await new Promise(resolve => setTimeout(resolve, 180))
+  assert.equal(libRows(render()).length, 100, '滚动停顿后才裁掉远离视口的整页尾部')
+  assert.ok(textOf(libRows(render())[0]).includes('T0000'), '裁剪不移动窗口头')
+})
+
+test('向下预取在飞时反向上滑，响应落地后立即改补上一页', async t => {
+  const previous = globalThis.requestAnimationFrame
+  const frames = []
+  globalThis.requestAnimationFrame = callback => { frames.push(callback); return frames.length }
+  t.after(() => {
+    if (previous === undefined) delete globalThis.requestAnimationFrame
+    else globalThis.requestAnimationFrame = previous
+  })
+  const { render, calls } = await openLibrary(t, { items: makePagedRows(400) })
+  const node = { scrollTop: 0, clientHeight: 500 }
+  const scroll = top => {
+    node.scrollTop = top
+    byClass(render(), 'paper-lib-rows').props.onScroll({ currentTarget: node })
+  }
+  const paintFrame = async () => {
+    assert.equal(frames.length, 1, '一帧只排一个回调')
+    frames.shift()()
+    for (let i = 0; i < 6; i++) { await settle(); render() }
+  }
+  scroll(1000)
+  await paintFrame()
+  assert.equal(libRows(render()).length, 150, '首次下滑一次补两页')
+  scroll(2300)
+  await paintFrame()
+  assert.equal(spacerHeights(render())[0], 40 * 28, '到达窗口上限后只裁掉顶部相背的一页内余量')
+  assert.equal(libRows(render()).length, 160)
+  const baseFetch = globalThis.fetch
+  let releaseGate
+  const gate = new Promise(resolve => { releaseGate = resolve })
+  let held = 0
+  globalThis.fetch = async (url, options) => {
+    const full = String(url)
+    const query = new URLSearchParams(full.includes('?') ? full.slice(full.indexOf('?') + 1) : '')
+    if (full.includes('/library?') && query.get('lite') === '1' && query.get('offset') === '200') {
+      held += 1
+      await gate
+    }
+    return baseFetch(url, options)
+  }
+  try {
+    scroll(3700)
+    assert.equal(frames.length, 1, '向下滚动排入一帧')
+    frames.shift()()
+    for (let i = 0; i < 4; i++) await settle()
+    assert.equal(held, 1, '向下预取已进入在飞请求')
+    scroll(1700)
+    assert.equal(frames.length, 1, '反向上滑排入下一帧')
+    frames.shift()()
+    for (let i = 0; i < 4; i++) await settle()
+    assert.equal(libRows(render()).length, 160, '反向上滑时旧窗口没有被提前裁掉')
+    releaseGate()
+    for (let i = 0; i < 14; i++) { await settle(); render() }
+    const after = render()
+    const finalHeights = spacerHeights(after)
+    assert.equal(finalHeights.length === 2 ? finalHeights[0] / 28 : 0, 0, '上一页已经前插，窗口回到起点')
+    assert.equal(finalHeights[finalHeights.length - 1], (400 - 160) * 28, '底部 spacer 仍精确补齐未挂载余量')
+    assert.equal(libRows(after).length, 160, '窗口仍有一页以上且不超上限')
+    assert.ok(textOf(libRows(after)[0]).includes('T0000'), '反向后补回的是更早的条目')
+    const adjacent = calls.filter(call => call.path === '/library' && new URLSearchParams(call.query).get('lite') === '1')
+    const offsets = adjacent.map(call => Number(new URLSearchParams(call.query).get('offset')))
+    assert.ok(offsets.includes(0), '反向后真正发出了上一页请求')
+    assert.ok(offsets.lastIndexOf(0) > offsets.indexOf(200), '上一页请求发生在被挂起的向下响应结算之后')
+  } finally {
+    releaseGate()
+    globalThis.fetch = baseFetch
+  }
 })
 
 test('batch completion bounds concurrency, survives a failed paper and rejects a duplicate start', { timeout: 10000 }, async t => {

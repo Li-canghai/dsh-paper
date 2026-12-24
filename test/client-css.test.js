@@ -125,6 +125,13 @@ test('两个主栏的高度都由宿主给，并给浮起来的输入框留白�
   assert.match(ruleOf(css, '.paper-reader-page'), /padding-bottom\s*:\s*calc\(var\(--dsh-composer-height/, '原页容器同款留白')
 })
 
+test('论文列表关闭原生滚动锚定，由前插逻辑补偿滚动高度', () => {
+  const css = styleSheet()
+  const rows = ruleOf(css, '.paper-lib-rows')
+  assert.ok(rows, '.paper-lib-rows 必须有滚动规则')
+  assert.match(rows, /overflow-anchor\s*:\s*none/, '浏览器自动锚定会和手动补 scrollTop 叠加，导致反向加载跳动')
+})
+
 test('原页 bbox 高亮框有定位与底色（缺了它就是隐形的块级元素）', () => {
   const css = styleSheet()
   const rule = ruleOf(css, '.paper-reader-highlight')

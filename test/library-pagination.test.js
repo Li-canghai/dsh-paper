@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { createLibraryPageLoader, libraryPageUrl } from '../lib/client-parts/06-library.js'
+import { createLibraryPageLoader, libraryPageUrl, libraryPrefetchPlan, libraryWindowTrim, libraryScrollTopAfterPrepend } from '../lib/client-parts/06-library.js'
 
 const A = 'a'.repeat(64)
 const B = 'b'.repeat(64)
@@ -161,4 +161,37 @@ test('a failed latest page is reported without publishing or clearing previous d
   await loader.load(scope())
   assert.deepEqual(errors, ['read failed'])
   assert.equal(pages.length, 0)
+})
+
+test('adjacent prefetch fills the whole runway in one request and computes each side from the latest viewport', () => {
+  const down = libraryPrefetchPlan({ offset: 0, count: 50, total: 400, top: 2000, viewH: 500, direction: 1 })
+  assert.deepEqual(down, { direction: 1, offset: 50, limit: 100 }, 'need two pages of runway -> one offset=50, limit=100 request')
+  assert.equal(libraryPrefetchPlan({ offset: 0, count: 100, total: 400, top: 0, viewH: 500, direction: 1 }), null, 'enough runway does not fetch')
+  const up = libraryPrefetchPlan({ offset: 200, count: 50, total: 400, top: 5000, viewH: 500, direction: -1 })
+  assert.deepEqual(up, { direction: -1, offset: 100, limit: 100 }, 'reverse direction asks for the previous runway instead of the next page')
+  assert.equal(libraryPrefetchPlan({ offset: 0, count: 50, total: 400, top: 5000, viewH: 500, direction: -1 }), null, 'no page before zero')
+  assert.equal(libraryPrefetchPlan({ offset: 50, count: 50, total: 80, top: 2800, viewH: 500, direction: 1 }), null, 'never ask beyond total')
+  assert.equal(libraryPrefetchPlan({ offset: 0, count: 50, total: 1000, top: 20000, viewH: 500, direction: 1 }).limit, 400, 'a far jump uses the server page cap in one request instead of many small round trips')
+})
+
+test('window trimming waits outside both sides, keeps the prefetch runway, and never drops below one page', () => {
+  const early = libraryWindowTrim({ offset: 0, count: 150, top: 1200, viewH: 500 })
+  assert.deepEqual(early, { offset: 0, count: 150, droppedHead: 0, droppedTail: 0 }, 'do not trim inside the runway while the user is still moving')
+  const trimmed = libraryWindowTrim({ offset: 0, count: 150, top: 700, viewH: 500 })
+  assert.deepEqual(trimmed, { offset: 0, count: 100, droppedHead: 0, droppedTail: 50 })
+  assert.ok(trimmed.count - Math.ceil((700 + 500) / 28) >= 50, 'still at least 50 rows of downward runway after trimming')
+  const bounded = libraryWindowTrim({ offset: 0, count: 100, top: 50000, viewH: 500 })
+  assert.equal(bounded.count, 50, 'one page always stays mounted')
+  assert.equal(bounded.offset, 50)
+  const both = libraryWindowTrim({ offset: 0, count: 300, top: 3000, viewH: 500 })
+  assert.deepEqual(both, { offset: 50, count: 150, droppedHead: 50, droppedTail: 100 }, 'far away rows are dropped by whole pages on both sides at once, keeping runway rounding slack')
+})
+
+test('prepending a page keeps mounted rows under the viewport without overcompensating inside the leading spacer', () => {
+  assert.equal(libraryScrollTopAfterPrepend({ scrollTop: 1700, previousOffset: 40, nextOffset: 0 }), 2820,
+    'viewport on mounted rows -> add the inserted 1120px so the same row stays in place')
+  assert.equal(libraryScrollTopAfterPrepend({ scrollTop: 500, previousOffset: 40, nextOffset: 0 }), 500,
+    'viewport already in the blank leading spacer -> let the arriving page fill it')
+  assert.equal(libraryScrollTopAfterPrepend({ scrollTop: 1700, previousOffset: 40, nextOffset: 40 }), 1700,
+    'no net prepend -> scroll position unchanged')
 })
