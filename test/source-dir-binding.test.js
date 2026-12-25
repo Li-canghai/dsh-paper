@@ -81,7 +81,7 @@ test('入库时把用户目录记进记录（不是只记进任务）', async t 
 test('workspace PDF identity survives renaming, cold archival and tool lookup', async t => {
   const { repository, id, runtime, userDir, pdfPath } = await seed(t, 'dsh-paper-source-identity-')
   const original = await readFile(pdfPath)
-  await repository.updateDocument(id, document => { document.pdfName = 'Renamed in library.pdf'; document.hidden = true })
+  await repository.withDocumentWrite(id, () => repository.updateDocument(id, document => { document.pdfName = 'Renamed in library.pdf'; document.hidden = true }))
   await repository.compact({ hiddenLimit: 0 })
   const cold = await repository.archivedDocument(id)
   assert.equal(cold.sourceDir, userDir)
@@ -120,7 +120,7 @@ for (const cold of [false, true]) {
     const { repository, resolver, id, runtime } = await seed(t, 'dsh-paper-bibliography-reparse-')
     await updateMetadata(repository, id, { publisher: '', volume: 'Manual Volume', year: '2017' })
     if (cold) {
-      await repository.updateDocument(id, record => { record.hidden = true })
+      await repository.withDocumentWrite(id, () => repository.updateDocument(id, record => { record.hidden = true }))
       await repository.compact({ hiddenLimit: 0 })
     }
     await resolver.reparse(id, 'session-1')
@@ -137,7 +137,7 @@ for (const cold of [false, true]) {
 }
 test('冷归档论文重解析仍保留工作文件夹绑定（继承必须看冷记录）', async t => {
   const { repository, resolver, id, userDir, pdfPath, runtime } = await seed(t, 'dsh-paper-bind-cold-')
-  await repository.updateDocument(id, document => { document.hidden = true })
+  await repository.withDocumentWrite(id, () => repository.updateDocument(id, document => { document.hidden = true }))
   await repository.compact({ hiddenLimit: 0 })
   assert.equal((await repository.snapshot()).documents[id], undefined, '夹具：这篇已被挪进冷归档')
   // 绑定在冷记录里（sidecar 的 writeArchivedRecord 只留定位字段，元数据靠 manifest 活下来）。
@@ -159,7 +159,7 @@ test('冷归档论文重解析仍保留工作文件夹绑定（继承必须看�
 test('runtime 之内的路径不进记录：那是副本位置，不是用户目录', async t => {
   const { repository, resolver, id, runtime } = await seed(t, 'dsh-paper-bind-guard-')
   // 先抹掉绑定，模拟「旧版本入库、没有绑定」的那批。
-  await repository.updateDocument(id, document => { delete document.sourceDir })
+  await repository.withDocumentWrite(id, () => repository.updateDocument(id, document => { delete document.sourceDir }))
   const record = (await repository.snapshot()).documents[id]
   const copy = storePathsOf(runtime, { id, pdfName: record.pdfName }).pdf
   // 直接拿 runtime 副本再 add 一次：fallback 算出来的目录就在 runtime 里。
@@ -173,7 +173,7 @@ test('runtime 之内的路径不进记录：那是副本位置，不是用户目
 test('bind：按内容哈希补绑，重复跑是幂等的，且不往用户目录写任何东西', async t => {
   const { runtime, userDir, repository, id } = await seed(t, 'dsh-paper-bind-route-')
   // 抹掉绑定 —— 这批 73 篇的现状。
-  await repository.updateDocument(id, document => { delete document.sourceDir })
+  await repository.withDocumentWrite(id, () => repository.updateDocument(id, document => { delete document.sourceDir }))
   const before = (await readdir(userDir)).sort()
 
   const api = host({ runtimeDir: runtime })
@@ -275,7 +275,7 @@ test('rebind：PDF 换了版本（哈希对不上）也能把旧记录指到新�
 test('bind 预演不动记录：dryRun 只报会绑成什么', async t => {
   const { repository, id, runtime, userDir } = await seed(t, 'dsh-paper-bind-dry-')
   // 先把绑定抹掉，再预演一遍。
-  await repository.updateDocument(id, document => { delete document.sourceDir })
+  await repository.withDocumentWrite(id, () => repository.updateDocument(id, document => { delete document.sourceDir }))
   const api = host({ runtimeDir: runtime })
 
   const dry = await api.post('/library', { action: 'bind', dir: userDir, dryRun: true })
@@ -325,3 +325,149 @@ test('rebind：不存在的目录、runtime 目录与相对路径都拒绝', asy
   await waitForQuietRuntime(runtime)
 })
 
+
+
+function withTimeout(promise, ms, label = 'op') {
+  let timer
+  return Promise.race([
+    Promise.resolve(promise).finally(() => clearTimeout(timer)),
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('TIMEOUT ' + label)), ms); timer.unref?.() }),
+  ])
+}
+
+test('CR-08: updateDocument 必须持 L2 且 withDocumentWrite 不可重入（立即失败不空等）', { timeout: 15000 }, async t => {
+  const { repository, id, runtime } = await seed(t, 'dsh-paper-a1-lock-assert-')
+  await assert.rejects(withTimeout(repository.updateDocument(id, d => { d.hidden = true }), 500), /updateDocument 必须在 withDocumentWrite/)
+  await assert.rejects(withTimeout(repository.withDocumentWrite(id, () => repository.withDocumentWrite(id, () => {})), 500), /不可重入/)
+  assert.equal(repository.holdsDocumentWrite(id), false)
+  await repository.withDocumentWrite(id, () => { assert.equal(repository.holdsDocumentWrite(id), true) })
+  assert.equal(await waitForQuietRuntime(runtime), true)
+})
+
+test('CR-08: 冷归档记录支持 unbind/rebind 与 bind 补绑且不复活进热表', { timeout: 20000 }, async t => {
+  const { repository, id, runtime, userDir, root } = await seed(t, 'dsh-paper-a1-cold-bind-')
+  await repository.withDocumentWrite(id, () => repository.updateDocument(id, d => { d.hidden = true }))
+  await repository.compact({ hiddenLimit: 0 })
+  assert.equal((await repository.snapshot()).documents[id], undefined)
+  const api = host({ runtimeDir: runtime })
+  await new Promise(r => setTimeout(r, 400))
+  await waitForQuietRuntime(runtime)
+  const tool = api.tools.get('Paper_library')
+
+  const unb = await tool.execute({ action: 'unbind', paper: id }, {})
+  assert.equal(unb.ok, true, unb.notice)
+  assert.equal((await repository.archivedDocument(id)).sourceDir, undefined)
+
+  const v2dir = join(root, 'rebind-cold')
+  await mkdir(v2dir, { recursive: true })
+  const reb = await tool.execute({ action: 'rebind', paper: id, dir: v2dir }, {})
+  assert.equal(reb.ok, true, reb.notice)
+  assert.equal((await repository.archivedDocument(id)).sourceDir, v2dir)
+  assert.equal((await repository.snapshot()).documents[id], undefined, '冷记录绑定后仍留在冷表')
+
+  await tool.execute({ action: 'unbind', paper: id }, {})
+  const { copyFile } = await import('node:fs/promises')
+  const cp = join(v2dir, 'dup.pdf')
+  await copyFile(join(userDir, 'attention.pdf'), cp)
+  const b = await api.post('/library', { action: 'bind', dir: v2dir })
+  assert.equal(b.status, 200)
+  assert.equal(b.body.bound.length, 1, JSON.stringify(b.body))
+  const cold = await repository.archivedDocument(id)
+  assert.equal(cold.sourceDir, v2dir)
+  assert.equal(cold.sourcePdfPath, cp)
+  assert.equal((await repository.snapshot()).documents[id], undefined)
+  await waitForQuietRuntime(runtime)
+})
+
+test('CR-08: rename 与并发 rebind 交错不产生不一致 sourceDir', { timeout: 25000 }, async t => {
+  const { repository, id, runtime, root, userDir } = await seed(t, 'dsh-paper-a1-rename-rebind-')
+  const { renameDocument } = await import('../lib/rename-document.js')
+  const api = host({ runtimeDir: runtime })
+  await new Promise(r => setTimeout(r, 400))
+  await waitForQuietRuntime(runtime)
+  const dirs = [userDir]
+  for (let i = 1; i <= 4; i++) { const d = join(root, 'bind-dir-' + i); await mkdir(d); dirs.push(d) }
+  for (let round = 0; round < 6; round++) {
+    const target = dirs[round % dirs.length]
+    const [ren, val] = await Promise.all([
+      withTimeout(renameDocument({ repository, documentId: id, stem: 'A1 Rename ' + round }), 15000, 'rename'),
+      withTimeout(api.tools.get('Paper_library').execute({ action: 'rebind', paper: id, dir: target }, {}), 15000, 'rebind'),
+    ])
+    assert.equal(ren.renamed, true)
+    assert.equal(val.ok, true, JSON.stringify(val))
+    const rec = await repository.archivedDocument(id)
+    assert.equal(rec.sourceDir, target, 'round ' + round + ' manifest sourceDir 与并发 rebind 结果一致')
+  }
+  await waitForQuietRuntime(runtime)
+})
+
+for (const cold of [false, true]) {
+  test('B1 CR-08 墓碑拒绝源目录写入（' + (cold ? '冷记录' : '热记录') + '：rebind/unbind 与 /library bind 全拒绝且字节不变，去墓碑后正常）', { timeout: 25000 }, async t => {
+    const { repository, id, runtime, root, pdfPath } = await seed(t, cold ? 'dsh-paper-b1-cold-' : 'dsh-paper-b1-hot-')
+    const { copyFile } = await import('node:fs/promises')
+    if (cold) {
+      await repository.withDocumentWrite(id, () => repository.updateDocument(id, d => { d.hidden = true }))
+      await repository.compact({ hiddenLimit: 0 })
+      assert.equal((await repository.snapshot()).documents[id], undefined)
+      assert.ok(await repository.archivedDocument(id))
+    }
+    const bindDir = join(root, 'bind-tomb-dir')
+    const rebindDir = join(root, 'rebind-tomb-dir')
+    await mkdir(bindDir, { recursive: true })
+    await mkdir(rebindDir, { recursive: true })
+    const copiedPdf = join(bindDir, 'copy.pdf')
+    await copyFile(pdfPath, copiedPdf)
+    const api = host({ runtimeDir: runtime })
+    await new Promise(r => setTimeout(r, 400))
+    assert.equal(await waitForQuietRuntime(runtime), true)
+
+    await repository.update(s => { s.purgeTombstones = { ...(s.purgeTombstones ?? {}), [id]: { at: '2026-12-25T12:00:00.000Z', pdfName: 'attention.pdf' } } })
+    assert.ok((await repository.snapshot()).purgeTombstones?.[id], '墓碑已写入 state')
+
+    const { documentPaths } = await import('../lib/portable.js')
+    const { hydrateDocument } = await import('../lib/portable.js')
+    const recBefore = structuredClone(cold ? await repository.archivedDocument(id) : (await repository.snapshot()).documents[id])
+    const statePath = join(runtime, 'state.json')
+    const stateBefore = await readFile(statePath)
+    const manifestPath = documentPaths(hydrateDocument(recBefore)).manifestPath
+    const manifestBefore = await readFile(manifestPath)
+    const archivePath = repository.archivePath(id)
+    let archiveBefore = null
+    try { archiveBefore = await readFile(archivePath) } catch {}
+
+    const tool = api.tools.get('Paper_library')
+    const u = await withTimeout(tool.execute({ action: 'unbind', paper: id }, {}), 8000, 'tomb unbind')
+    assert.equal(u.ok, false, JSON.stringify(u))
+    assert.match(String(u.notice ?? ''), /PURGED|正在永久删除/, 'unbind 拒绝须含 PURGED 语义：' + JSON.stringify(u))
+
+    const rb = await withTimeout(tool.execute({ action: 'rebind', paper: id, dir: rebindDir }, {}), 8000, 'tomb rebind')
+    assert.equal(rb.ok, false, JSON.stringify(rb))
+    assert.match(String(rb.notice ?? ''), /PURGED|正在永久删除/, 'rebind 拒绝须含 PURGED 语义：' + JSON.stringify(rb))
+
+    const b = await withTimeout(api.post('/library', { action: 'bind', dir: bindDir }), 8000, 'tomb route bind')
+    assert.equal(b.status, 409, JSON.stringify(b.body))
+    assert.equal(b.body.code, 'PURGED')
+    assert.match(b.body.error, /PURGED/)
+    assert.equal(b.body.bound, undefined, '拒绝时不返回成功 bound 列表')
+
+    assert.deepEqual(await readFile(statePath), stateBefore, 'state.json 字节不得改变')
+    assert.deepEqual(await readFile(manifestPath), manifestBefore, 'manifest 字节不得改变')
+    if (archiveBefore !== null) assert.deepEqual(await readFile(archivePath), archiveBefore, 'archive 字节不得改变')
+    const recAfter = cold ? await repository.archivedDocument(id) : (await repository.snapshot()).documents[id]
+    assert.equal(recAfter.sourceDir, recBefore.sourceDir)
+    assert.equal(recAfter.sourcePdfPath, recBefore.sourcePdfPath)
+
+    // 无墓碑对照：清除墓碑后解绑与补绑照常成功
+    await repository.update(s => { delete s.purgeTombstones[id] })
+    assert.equal(await waitForQuietRuntime(runtime), true)
+    const uOk = await withTimeout(tool.execute({ action: 'unbind', paper: id }, {}), 8000, 'control unbind')
+    assert.equal(uOk.ok, true, JSON.stringify(uOk))
+    const bOk = await withTimeout(api.post('/library', { action: 'bind', dir: bindDir }), 8000, 'control bind')
+    assert.equal(bOk.status, 200, JSON.stringify(bOk.body))
+    assert.equal(bOk.body.bound.length, 1)
+    const recOk = cold ? await repository.archivedDocument(id) : (await repository.snapshot()).documents[id]
+    assert.equal(recOk.sourceDir, bindDir)
+    assert.equal(recOk.sourcePdfPath, copiedPdf)
+    assert.equal(await waitForQuietRuntime(runtime), true)
+  })
+}

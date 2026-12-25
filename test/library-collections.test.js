@@ -49,7 +49,12 @@ async function setup(t) {
   await writeItem(paths.get(A),{tags:['AI'],status:'read'})
   await writeItem(paths.get(B),{tags:['ai','other'],trashed:true})
   const items = async () => Promise.all([...paths].map(async ([id,path]) => entry(id,await readItem(path))))
-  return { root,path,paths,service:createLibraryService({path,items,itemPath:async id => paths.get(id)}) }
+  const updateItemLocked = async (id, transform) => {
+    const target = paths.get(id)
+    if (!target) throw new Error('论文没有可写入的条目文件')
+    return { item: await writeItem(target, transform(await readItem(target))) }
+  }
+  return { root,path,paths,service:createLibraryService({path,items,itemPath:async id => paths.get(id),updateItemLocked}) }
 }
 
 test('旧分类迁移备份、大小写匹配、冷条目及回收站归属完整；重复加载不重建 ID，不写条目', async t => {

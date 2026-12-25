@@ -6,6 +6,7 @@ import { parseBibliography, serializeBibliography, cslOfRecord, creatorName } fr
 import { createBibliographyImporter } from '../lib/bibliography-import.js'
 import { createCitationStyles } from '../lib/citation-styles.js'
 import { createLibraryService } from '../lib/library-service.js'
+import { updateItemWithDocLock } from '../lib/item-write.js'
 import { PaperRepository } from '../lib/storage.js'
 import { itemPathOf, libraryPathOf, readItem } from '../lib/library.js'
 import { updateMetadata } from '../lib/paper-metadata.js'
@@ -24,7 +25,8 @@ async function fixture(t) {
   const libraryService = createLibraryService({ path: libraryPathOf(repository.root),
     items: async () => (await allDocuments()).map(row => ({ documentId: row.id, item: {} })),
     itemPath: async id => itemPathOf(repository.root, (await allDocuments()).find(row => row.id === id)),
-    withWrite: run => repository.withNamedWrite('library', run) })
+    withWrite: run => repository.withNamedWrite('library', run),
+    updateItemLocked: (id, fn) => updateItemWithDocLock(repository, id, fn) })
   return { repository, allDocuments, libraryService, importer: createBibliographyImporter({ repository, allDocuments, libraryService }) }
 }
 

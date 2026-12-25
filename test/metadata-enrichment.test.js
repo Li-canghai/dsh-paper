@@ -31,7 +31,7 @@ async function fixture(t, fields = {}) {
   const repository = new PaperRepository(join(root, 'library-data'))
   const published = await publishedRuntimeDocument(root, repository, { pdfName: 'paper.pdf', markdown: '# A Paper\n\nText.\n' })
   const id = published.documentId
-  await repository.updateDocument(id, record => Object.assign(record, fields))
+  await repository.withDocumentWrite(id, () => repository.updateDocument(id, record => Object.assign(record, fields)))
   return { root, repository, id, document: (await repository.snapshot()).documents[id] }
 }
 
@@ -101,7 +101,7 @@ test('preview leaves all files untouched; apply fills only absent fields and sur
   assert.equal(facts.year, '2025')
   assert.equal(facts.metadataSources.year.provider, 'crossref')
   assert.equal(current.sourceDir, 'C:\\papers')
-  await f.repository.updateDocument(f.id, record => { record.hidden = true })
+  await f.repository.withDocumentWrite(f.id, () => f.repository.updateDocument(f.id, record => { record.hidden = true }))
   await f.repository.compact({ hiddenLimit: 0 })
   const cold = await effectiveMetadata(await f.repository.archivedDocument(f.id))
   assert.equal(cold.metadataSources.year.provider, 'crossref')
