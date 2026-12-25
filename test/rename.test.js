@@ -11,19 +11,19 @@
  */
 import assert from 'node:assert/strict'
 import { fork } from 'node:child_process'
-import { access, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, link, mkdir, readdir, readFile, rename as renameFile, rm, stat, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 
 import { buildStem, cleanRenameMetadata, creatorSegment, disambiguateStem, isSameStem, MAX_STEM_CHARS, sanitizeSegment, sanitizeStemInput, splitAuthors, truncateTitle, yearSegment } from '../lib/rename.js'
-import { composeRenameMetadata, renameAfterParse, renameDocument } from '../lib/rename-document.js'
+import { composeRenameMetadata, moveFileNoClobber, renameAfterParse, renameDocument } from '../lib/rename-document.js'
 import { PaperRepository } from '../lib/storage.js'
 import { storePathsOf } from '../lib/store-paths.js'
 import { PaperResolver } from '../lib/resolver.js'
 import { createToolHost } from '../lib/tool-host.js'
 import { effectiveMetadata } from '../lib/paper-metadata.js'
-import { NO_SUBPROCESS, canSpawnChildProcess, tempRoot } from './helpers.mjs'
+import { NO_SUBPROCESS, canSpawnChildProcess, tempRoot, withTimeout } from './helpers.mjs'
 
 const exists = async path => access(path).then(() => true, () => false)
 const DOC_ID = 'a'.repeat(64)
@@ -974,4 +974,129 @@ test('工具面：冷归档论文的改名真的执行，并如实报告新名�
   assert.equal(result.ok, true, result.notice)
   assert.match(result.notice, /已改名为「Cold Tool\.pdf」/)
   assert.equal(await exists(join(paths.dir, 'Cold Tool.pdf')), true, '说改了就必须真的改了')
+})
+
+
+// ---------------------------------------------------------------------------
+// CR-02：9 后缀占用全查与 link+unlink 不覆盖原子搬移
+
+test('CR-02 #1 目标仅占 .reader.json 时 typed 返回 occupied 且字节不变；auto 复查消歧结果并落到无占用主名', { timeout: 20000 }, async t => {
+  const { repository, runtimeRoot, paths } = await seeded(t)
+  const dir = join(runtimeRoot, 'library', DOC_ID)
+  const targetReader = join(dir, 'TargetOnlyReader.reader.json')
+  await writeFile(targetReader, 'TARGET EXISTING READER')
+  const typed = await withTimeout(renameDocument({ repository, documentId: DOC_ID, stem: 'TargetOnlyReader' }), 4000, 'typed occupied')
+  assert.deepEqual(typed, { renamed: false, from: 'attention.pdf', to: 'attention.pdf', reason: 'occupied' })
+  assert.equal(await readFile(targetReader, 'utf8'), 'TARGET EXISTING READER')
+
+  // auto 目标 buildStem 恰好等于 TargetOnlyReader，而消歧第一候选也被占用 -> 必须再复查并避开两个已占路径
+  const { disambiguateStem } = await import('../lib/rename.js')
+  const dis = disambiguateStem('TargetOnlyReader', DOC_ID)
+  const secondOccupied = join(dir, dis + '.reader.json')
+  await writeFile(secondOccupied, 'SECOND OCCUPIED BYTES')
+  const auto = await withTimeout(renameDocument({ repository, documentId: DOC_ID, metadata: { title: 'TargetOnlyReader' } }), 4000, 'auto rename')
+  assert.equal(auto.renamed, true, JSON.stringify(auto))
+  assert.equal(auto.to !== 'TargetOnlyReader.pdf' && auto.to !== dis + '.pdf', true, 'auto 避开全部已占主名: ' + auto.to)
+  assert.equal(await readFile(targetReader, 'utf8'), 'TARGET EXISTING READER', '原有占用目标字节不动')
+  assert.equal(await readFile(secondOccupied, 'utf8'), 'SECOND OCCUPIED BYTES')
+  const movedStem = auto.to.replace(/\.pdf$/i, '')
+  assert.equal(await readFile(join(dir, movedStem + '.reader.json'), 'utf8'), '{}\n')
+})
+
+test('CR-02 #2 竞争者 tmp+rename 抢占：moveFileNoClobber 报 EEXIST 且目标仍为 RIVAL REAL CONTENT；renameDocument 回滚完整', { timeout: 20000 }, async t => {
+  const root = tempRoot(t, 'dsh-paper-move-noclobber-')
+  const from = join(root, 'src.md'), to = join(root, 'dst.md')
+  await writeFile(from, 'ORIGINAL SOURCE BYTES')
+  await assert.rejects(
+    withTimeout(moveFileNoClobber(from, to, {
+      beforeLink: async (f, t) => { await writeFile(t + '.rival.tmp', 'RIVAL REAL CONTENT'); await renameFile(t + '.rival.tmp', t) },
+    }), 4000, 'rival moveFileNoClobber'),
+    err => err.code === 'EEXIST'
+  )
+  assert.equal(await readFile(to, 'utf8'), 'RIVAL REAL CONTENT')
+  assert.equal(await readFile(from, 'utf8'), 'ORIGINAL SOURCE BYTES', '竞争 EEXIST 后源文件仍在')
+
+  const { repository, runtimeRoot } = await seeded(t, { pdfName: 'rival-race.pdf' })
+  const dir = join(runtimeRoot, 'library', DOC_ID)
+  let fired = false
+  const beforeLink = async (f, t) => {
+    if (fired || !t.endsWith('RivalTarget.md')) return
+    fired = true
+    await writeFile(join(dir, 'RivalTarget.reader.json.tmp'), 'RIVAL READER LATE WIN')
+    await renameFile(join(dir, 'RivalTarget.reader.json.tmp'), join(dir, 'RivalTarget.reader.json'))
+  }
+  const res = await withTimeout(renameDocument({ repository, documentId: DOC_ID, stem: 'RivalTarget', beforeLink }), 4000, 'rename rival typed')
+  assert.equal(res.renamed, false)
+  assert.equal(res.reason, 'occupied', JSON.stringify(res))
+  assert.equal(await readFile(join(dir, 'RivalTarget.reader.json'), 'utf8'), 'RIVAL READER LATE WIN', '竞争者真实内容未被覆盖')
+  for (const f of ['rival-race.pdf', 'rival-race.md', 'rival-race.outline.md', 'rival-race.reader.json']) {
+    assert.equal(await exists(join(dir, f)), true, '旧主名资产已完整回滚: ' + f)
+  }
+  for (const f of ['RivalTarget.pdf', 'RivalTarget.md', 'RivalTarget.outline.md']) {
+    assert.equal(await exists(join(dir, f)), false, '已搬的新主名文件已退回旧名: ' + f)
+  }
+})
+
+test('CR-02 #3 崩在 link 后 unlink 前无零字节、双硬链接同 inode，重试走 resumed:true 自动删源', { timeout: 20000 }, async t => {
+  const root = tempRoot(t, 'dsh-paper-move-crash-')
+  const from = join(root, 'asset.pdf'), to = join(root, 'asset-moved.pdf')
+  const content = '%PDF-1.7 full non-empty payload bytes for hardlink crash check'
+  await writeFile(from, content)
+  await assert.rejects(moveFileNoClobber(from, to, { afterLink: async () => { throw new Error('SIMULATED PROCESS CRASH') } }), /SIMULATED PROCESS CRASH/)
+  const [sFrom, sTo] = await Promise.all([stat(from, { bigint: true }), stat(to, { bigint: true })])
+  assert.equal(sFrom.ino, sTo.ino)
+  assert.equal(sFrom.dev, sTo.dev)
+  assert.equal(Number(sTo.size), Buffer.byteLength(content), '目标绝非 0 字节文件')
+  const retry = await withTimeout(moveFileNoClobber(from, to), 4000, 'resumed move')
+  assert.deepEqual(retry, { moved: true, resumed: true })
+  assert.equal(await exists(from), false, '重试后源目录项已摘除')
+  assert.equal(await readFile(to, 'utf8'), content)
+})
+
+test('CR-02 #4 unlink(from) 失败回滚保护：外部换入新 inode 的 to 不被误删；未换入时回滚删 to 并抛原始错误', { timeout: 20000 }, async t => {
+  const root = tempRoot(t, 'dsh-paper-move-unlinkfail-')
+  const from1 = join(root, 'f1.txt'), to1 = join(root, 't1.txt')
+  await writeFile(from1, 'SOURCE ONE')
+  let calls = 0
+  await assert.rejects(moveFileNoClobber(from1, to1, {
+    unlinkImpl: async p => {
+      if (p === from1) {
+        calls += 1
+        await unlink(to1)
+        await writeFile(to1, 'EXTERNAL REPLACED INODE')
+        throw Object.assign(new Error('injected unlink EPERM'), { code: 'EPERM' })
+      }
+      throw new Error('UNEXPECTED UNLINK ON ROLLBACK TARGET')
+    },
+  }), err => err?.code === 'EPERM' && /injected unlink EPERM/.test(err.message))
+  assert.equal(calls, 1, '目标已换为外部 inode，绝不执行回滚 unlink(to)')
+  assert.equal(await readFile(to1, 'utf8'), 'EXTERNAL REPLACED INODE')
+  assert.equal(await readFile(from1, 'utf8'), 'SOURCE ONE')
+
+  // 未换入时同 inode 回滚删 to，且抛出的仍是原始 unlink 错误对象
+  const from2 = join(root, 'f2.txt'), to2 = join(root, 't2.txt')
+  await writeFile(from2, 'SOURCE TWO')
+  const origErr = Object.assign(new Error('original unlink failure'), { code: 'EPERM' })
+  await assert.rejects(moveFileNoClobber(from2, to2, { unlinkImpl: async p => { if (p === from2) throw origErr; return unlink(p) } }), err => err === origErr)
+  assert.equal(await exists(to2), false, '同 inode 回滚删除本次 link 建立的 to')
+  assert.equal(await readFile(from2, 'utf8'), 'SOURCE TWO')
+})
+
+test('CR-02 #5 初次搬家回滚部分失败时错误消息包含 fileDetail 未搬回路径清单且不覆盖占位文件', { timeout: 20000 }, async t => {
+  const { repository, runtimeRoot } = await seeded(t, { pdfName: 'detail.pdf' })
+  const dir = join(runtimeRoot, 'library', DOC_ID)
+  const oldPdf = join(dir, 'detail.pdf'), oldMd = join(dir, 'detail.md')
+  const beforeLink = async (f, to) => {
+    if (!to.endsWith('DetailRollback.md')) return
+    await writeFile(oldPdf, 'SQUATTER ON OLD PDF PATH')
+    throw new Error('INJECTED FAILURE ON SECOND ASSET')
+  }
+  let caught = null
+  try { await withTimeout(renameDocument({ repository, documentId: DOC_ID, stem: 'DetailRollback', beforeLink }), 4000, 'rename rollback detail') } catch (e) { caught = e }
+  assert.ok(caught instanceof Error, '应抛出改名失败错误')
+  assert.match(caught.message, /未能搬回旧名/, caught.message)
+  assert.ok(caught.message.includes(oldPdf) || caught.message.includes(join(dir, 'DetailRollback.pdf')), '包含残局路径：' + caught.message)
+  assert.equal(await readFile(oldPdf, 'utf8'), 'SQUATTER ON OLD PDF PATH', '回滚不覆盖旧路径上外部新文件')
+  assert.equal(await readFile(join(dir, 'DetailRollback.pdf'), 'utf8'), '%PDF-1.7 rename bytes', '新主名文件保留供人工收拾')
+  assert.equal(await readFile(oldMd, 'utf8'), '# Attention\n')
 })
