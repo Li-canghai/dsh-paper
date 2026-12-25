@@ -8,10 +8,12 @@ import { analysisPathsOf } from '../lib/portable.js'
 import { purgeDocument } from '../lib/purge.js'
 import { PaperResolver } from '../lib/resolver.js'
 import { PaperRepository } from '../lib/storage.js'
-import { storePathsOf, scratchDocumentDir, pageImageCacheDirOf } from '../lib/store-paths.js'
+import { storePathsOf, scratchDocumentDir, pageImageCacheDirOf, scratchJobRoot } from '../lib/store-paths.js'
 import { writeTranslation } from '../lib/translate.js'
 import { TRASH_LOG_FILE_NAME } from '../lib/library.js'
-import { tempRoot, withTimeout } from './helpers.mjs'
+import { splitBlocks } from '../lib/blocks.js'
+import { apply, API_BASE } from '../lib/index.js'
+import { tempRoot, waitForQuietRuntime, withTimeout } from './helpers.mjs'
 
 const exists = async p => { try { await access(p); return true } catch { return false } }
 const IDS = ['a', 'b', 'c', 'd'].map(c => c.repeat(64))
@@ -375,6 +377,234 @@ test('CR-05 启动 repositoryReady 链自动清扫遗留墓碑（用 tombstone.p
     if (Date.now() > deadline) throw new Error('启动墓碑清扫 8s 未完成')
     await wait(60)
   }
+})
+
+test('CR-05 B1 源 markdown 与 library/<id> 均已删 + 墓碑存在 + running job 合法：正式 publishDocument 在快照前抛 JOB_GONE 而非 ENOENT', { timeout: 20000 }, async t => {
+  const root = tempRoot(t, 'dsh-paper-cr05-b1a-')
+  const runtimeRoot = join(root, 'runtime')
+  const repository = new PaperRepository(runtimeRoot)
+  const pdfFile = join(root, 'src-b1a.pdf')
+  await writeFile(pdfFile, '%PDF-1.7 b1 source missing ' + Date.now())
+  const info = await inspectPdf(pdfFile)
+  const pdf = { hash: info.hash, name: info.name, path: info.path, size: info.size, mtimeMs: info.mtimeMs }
+  const paths = storePathsOf(runtimeRoot, { id: pdf.hash, pdfName: pdf.name })
+  const jobId = 'job-b1a', claimToken = 'tok-b1a'
+  await repository.update(s => {
+    s.jobs[jobId] = { id: jobId, documentId: pdf.hash, kind: 'parse', status: 'running', claimToken, pdfPath: pdf.path, pdfName: pdf.name }
+    s.purgeTombstones[pdf.hash] = { at: new Date().toISOString(), pdfName: pdf.name }
+  })
+  const analysis = analysisPathsOf(runtimeRoot, pdf)
+  let saveCalls = 0
+  const origSave = repository.saveDocument.bind(repository)
+  repository.saveDocument = async (...args) => { saveCalls += 1; return origSave(...args) }
+  t.after(() => { repository.saveDocument = origSave })
+  const resolver = new PaperResolver(repository, { logger: { info() {}, warn() {}, error() {} } })
+  await assert.rejects(
+    withTimeout(resolver.publishDocument(pdf, paths.markdown, { jobId, claimToken }), 6000, 'b1a publish'),
+    err => { assert.equal(err.code, 'JOB_GONE', '必须是 JOB_GONE 而非 ENOENT: ' + err?.code + ' ' + err?.message); return true }
+  )
+  assert.equal(saveCalls, 0)
+  assert.equal(resolver.active, 0)
+  assert.equal(await exists(paths.dir), false, 'library/<id> 未被创建')
+  for (const p of [analysis.markdown, analysis.outline, analysis.content, analysis.manifest]) assert.equal(await exists(p), false, '正式文件零创建: ' + p)
+  assert.equal((await repository.snapshot()).jobs[jobId].status, 'running')
+})
+
+test('CR-05 B1 完整 worker process：墓碑+running job 且 library/<id> 已删时迟到发布走 JOB_GONE 收口，不写 failed/ready、清 scratch、释放 active', { timeout: 20000 }, async t => {
+  const root = tempRoot(t, 'dsh-paper-cr05-b1b-')
+  const runtimeRoot = join(root, 'runtime')
+  const repository = new PaperRepository(runtimeRoot)
+  const pdfFile = join(root, 'src-b1b.pdf')
+  await writeFile(pdfFile, '%PDF-1.7 b1 worker path ' + Date.now())
+  const info = await inspectPdf(pdfFile)
+  const pdf = { hash: info.hash, name: info.name, path: info.path, size: info.size, mtimeMs: info.mtimeMs }
+  const paths = storePathsOf(runtimeRoot, { id: pdf.hash, pdfName: pdf.name })
+  const jobId = 'job-b1b'
+  await repository.update(s => {
+    s.jobs[jobId] = { id: jobId, documentId: pdf.hash, pdfPath: pdf.path, pdfName: pdf.name, status: 'queued', kind: 'parse', error: '' }
+  })
+  let releaseParse, enteredResolve
+  const gate = new Promise(r => { releaseParse = r })
+  const entered = new Promise(r => { enteredResolve = r })
+  t.after(() => { releaseParse() })
+  const resolver = new PaperResolver(repository, {
+    logger: { info() {}, warn() {}, error() {} },
+    sdkConfig: () => ({ command: 'uvx', packageSpec: 'mineru-open-api', secret: 'k' }),
+    sdkParse: async ({ outputDir }) => {
+      enteredResolve()
+      await gate
+      await mkdir(outputDir, { recursive: true })
+      await writeFile(join(outputDir, 'full.md'), '# Late B1 Worker\n\nScratch source exists and should still be blocked by tombstone.\n')
+      return { content: [{ type: 'text', text: JSON.stringify({ output_path: outputDir }) }] }
+    },
+  })
+  let saveCalls = 0
+  const origSave = repository.saveDocument.bind(repository)
+  repository.saveDocument = async (...args) => { saveCalls += 1; return origSave(...args) }
+  t.after(() => { repository.saveDocument = origSave })
+  let failedWrites = 0
+  const origUpdate = repository.update.bind(repository)
+  repository.update = async (fn, ...rest) => {
+    let afterStatus
+    await origUpdate(s => { fn(s); afterStatus = s.jobs[jobId]?.status }, ...rest)
+    if (afterStatus === 'failed' || afterStatus === 'ready') failedWrites += 1
+  }
+  t.after(() => { repository.update = origUpdate })
+
+  const running = withTimeout(resolver.runSlot(() => resolver.process(jobId)), 12000, 'b1b worker process')
+  await withTimeout(entered, 5000, 'b1b sdkParse entered')
+  // 模拟 purge phase2 已删 library/<id>、phase3 失败：墓碑与 running job 均留存
+  await mkdir(paths.dir, { recursive: true })
+  await writeFile(paths.markdown, '# Old asset\n')
+  await rm(paths.dir, { recursive: true, force: true })
+  await repository.update(s => { s.purgeTombstones[pdf.hash] = { at: new Date().toISOString(), pdfName: pdf.name } })
+  releaseParse()
+  await running
+  await wait(50)
+  const state = await repository.snapshot()
+  assert.equal(failedWrites, 0, 'process 未对 job 写 failed 或 ready')
+  assert.equal(state.jobs[jobId]?.status, 'running', 'job 保持 running 未被改写')
+  assert.equal(saveCalls, 0)
+  assert.equal(state.documents[pdf.hash], undefined)
+  assert.equal(await exists(paths.dir), false, 'library/<id> 未重建')
+  assert.equal(await exists(scratchJobRoot(runtimeRoot, pdf.hash, jobId)), false, '本任务 scratch 已清理')
+  assert.equal(resolver.active, 0)
+})
+
+const B2_CONTENT = [
+  { type: 'text', text: 'Abstract', text_level: 1, page_idx: 0, bbox: [0, 0, 100, 20] },
+  { type: 'text', text: 'We study translation races against purge.', page_idx: 0, bbox: [0, 30, 100, 60] },
+]
+
+async function seedSidecarInLibrary(root, runtimeRoot, repository, { id, stem }) {
+  const pdfName = stem + '.pdf'
+  const paths = storePathsOf(runtimeRoot, { id, pdfName })
+  await mkdir(paths.dir, { recursive: true })
+  await writeFile(paths.pdf, '%PDF-1.7 b2 ' + stem)
+  await writeFile(join(paths.dir, stem + '.md'), '# Doc ' + stem + '\n\nWe study translation races against purge.\n')
+  await writeFile(join(paths.dir, stem + '.outline.md'), '- Doc ' + stem + '\n')
+  await writeFile(join(paths.dir, stem + '.dsh-paper.json'), JSON.stringify({ schemaVersion: 2 }))
+  await writeFile(join(paths.dir, stem + '.content.json'), JSON.stringify(B2_CONTENT))
+  const document = {
+    id, pdfName, pdfPath: paths.pdf, outlineTruncated: false,
+    readyAt: '2026-09-21T00:00:00.000Z', lastUsedAt: '2026-09-21T00:00:00.000Z', hidden: false,
+    artifact: { kind: 'sidecar', base: 'pdf-directory', markdownPath: stem + '.md', outlinePath: stem + '.outline.md', manifestPath: stem + '.dsh-paper.json', contentPath: stem + '.content.json' },
+  }
+  await repository.update(s => { s.documents[id] = document })
+  return { document, paths, translationFile: join(paths.dir, stem + '.translation.json') }
+}
+
+function mountTranslateHost(t, runtimeRoot, llm) {
+  const routes = new Map()
+  const disposers = []
+  let disposal
+  apply({
+    logger: { info() {}, warn() {}, error() {} },
+    get: () => undefined, on: () => () => {},
+    effect: setup => disposers.push(setup()),
+    inject(names, callback) {
+      if (names.includes('connection')) callback({ connection: { fetch: { register(route) { routes.set(route.path, route) } } } })
+      if (names.includes('tools')) callback({ tools: { register() { return () => {} } } })
+    },
+  }, { runtimeDir: runtimeRoot, translateHost: () => ({ llm }) })
+  const post = async (path, body) => {
+    const response = await routes.get(API_BASE + path).fetch(new Request('http://127.0.0.1' + API_BASE + path, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    }))
+    return { status: response.status, body: await response.json() }
+  }
+  t.after(async () => { if (!disposal) { disposal = true; for (const stop of disposers.reverse()) { try { await stop?.() } catch {} } } })
+  return { post }
+}
+
+const okStream = async function* (request) {
+  const prompt = String(request.messages[0].content[0].text)
+  const ids = [...prompt.matchAll(/\[([^\]]+)\]/g)].map(match => match[1])
+  yield { type: 'text-delta', index: 0, text: JSON.stringify(ids.map(id => ({ id, zh: '译文-' + id }))) }
+  yield { type: 'finish', reason: { kind: 'stop' } }
+}
+
+test('CR-05 B2 真生产接线：模型流挂起时 purge 完整成功（墓碑已清），放行后写译文 ENOENT 经 commitTranslation/runBatch 落队列 cancelled 非 failed 且不重建目录', { timeout: 25000 }, async t => {
+  let releaseGate
+  const gate = new Promise(r => { releaseGate = r })
+  t.after(() => { releaseGate() })
+  const root = tempRoot(t, 'dsh-paper-cr05-b2-')
+  const runtimeRoot = join(root, 'runtime')
+  const repository = new PaperRepository(runtimeRoot)
+  const id = IDS[0]
+  const seeded = await seedSidecarInLibrary(root, runtimeRoot, repository, { id, stem: 'alpha' })
+  let startedResolve
+  const started = new Promise(r => { startedResolve = r })
+  const llm = {
+    prepareCall: async config => ({ config, inputModalities: ['text'], stream: async function* (request) {
+      startedResolve()
+      await gate
+      yield* okStream(request)
+    } }),
+  }
+  const api = mountTranslateHost(t, runtimeRoot, llm)
+  await waitForQuietRuntime(runtimeRoot)
+  const enq = await api.post('/translate', { sessionId: 'session-1', documentId: id })
+  assert.equal(enq.status, 200, '入队 200: ' + JSON.stringify(enq.body))
+  await withTimeout(started, 5000, 'B2 model stream gated')
+
+  await withTimeout(purgeDocument({ runtimeRoot, repository, documentId: id, pdfName: seeded.document.pdfName }), 8000, 'B2 full purge')
+  let s = await repository.snapshot()
+  assert.equal(seeded && await exists(seeded.paths.dir), false, 'purge 已删目录')
+  assert.equal(s.purgeTombstones?.[id], undefined, 'purge 完整成功：墓碑已清')
+  assert.equal(s.documents[id], undefined, 'purge 完整成功：热记录已删')
+
+  releaseGate()
+  let cancelledObserved = false, lastProbe = null
+  const deadline = Date.now() + 10000
+  while (Date.now() < deadline) {
+    const probe = await api.post('/translate-resume', { documentId: id })
+    lastProbe = probe
+    if (probe.status === 200) {
+      const st = probe.body?.state ?? {}
+      if ((st.failed ?? 0) > 0 || (st.completed ?? 0) > 0) {
+        assert.fail('任务落成了非 cancelled（failed/completed 非零）: ' + JSON.stringify(probe))
+      }
+    } else {
+      assert.match(String(probe.body?.error ?? ''), /已取消/, '队列终态应为 cancelled（resume 对已取消任务拒绝），实际: ' + JSON.stringify(probe))
+      cancelledObserved = true
+      break
+    }
+    await wait(60)
+  }
+  assert.equal(cancelledObserved, true, '10s 内队列未观测到 cancelled: ' + JSON.stringify(lastProbe))
+  await wait(200)
+  assert.equal(await exists(seeded.paths.dir), false, '已删目录未重建')
+  assert.equal(await exists(seeded.translationFile), false, '无译文文件')
+  assert.equal(await exists(seeded.translationFile + '.tmp'), false)
+  assert.equal((await repository.snapshot()).documents[id], undefined, '热记录未复活')
+})
+
+test('CR-05 B2 对拍：不执行 purge 时同配置合法首次翻译正常成功写译文、队列 completed=1 failed=0', { timeout: 25000 }, async t => {
+  const root = tempRoot(t, 'dsh-paper-cr05-b2ok-')
+  const runtimeRoot = join(root, 'runtime')
+  const repository = new PaperRepository(runtimeRoot)
+  const id = IDS[1]
+  const seeded = await seedSidecarInLibrary(root, runtimeRoot, repository, { id, stem: 'beta' })
+  const llm = { prepareCall: async config => ({ config, inputModalities: ['text'], stream: okStream }) }
+  const api = mountTranslateHost(t, runtimeRoot, llm)
+  await waitForQuietRuntime(runtimeRoot)
+  const enq = await api.post('/translate', { sessionId: 'session-1', documentId: id })
+  assert.equal(enq.status, 200, '入队 200: ' + JSON.stringify(enq.body))
+  let doneState = null
+  const deadline = Date.now() + 10000
+  while (Date.now() < deadline) {
+    const probe = await api.post('/translate-resume', { documentId: id })
+    if (probe.status === 200 && ((probe.body?.state?.completed ?? 0) > 0 || (probe.body?.state?.failed ?? 0) > 0)) { doneState = probe.body.state; break }
+    if (probe.status !== 200) assert.fail('控制组不应取消: ' + JSON.stringify(probe))
+    await wait(60)
+  }
+  assert.ok(doneState, '控制组 10s 内完成')
+  assert.equal(doneState.completed, 1)
+  assert.equal(doneState.failed, 0)
+  assert.equal(doneState.cancelled, false)
+  const written = JSON.parse(await readFile(seeded.translationFile, 'utf8'))
+  assert.ok(written.blocks.some(b => typeof b.zh === 'string' && b.zh.length > 0), '译文非空且落盘')
 })
 
 

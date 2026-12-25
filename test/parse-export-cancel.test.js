@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { access, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
 
@@ -272,6 +272,68 @@ test('CR-04 多轮 startRun / stop / 重启后 active 与 slotWaiters 全部归�
     assert.equal(resolver.active, 0, 'active 配对归零')
     assert.equal(resolver.slotWaiters.length, 0, 'waiters 清零')
   }
+})
+
+test('CR-04 B3 cleanScratch 未完成前不释放 inFlight：requeue 在 gate 阻塞清理期间不启动新解析，放行后新解析正常完成', { timeout: 20000 }, async t => {
+  const uncaught = watchUncaught(t)
+  const root = tempRoot(t, 'dsh-paper-cr04-b3-')
+  const runtimeRoot = join(root, 'runtime')
+  const repository = new PaperRepository(runtimeRoot)
+  const pdfFile = await seedPdf(root, 'b3-gate.pdf')
+  let releaseClean, enteredCleanResolve, calls = 0, runningNow = 0, maxConcurrentSeen = 0
+  const cleanGate = new Promise(r => { releaseClean = r })
+  const enteredClean = new Promise(r => { enteredCleanResolve = r })
+  t.after(() => { releaseClean() })
+  let blockNextClean = true
+  const rmImpl = async (target, opts) => {
+    if (blockNextClean) {
+      blockNextClean = false
+      enteredCleanResolve()
+      await cleanGate
+    }
+    return rm(target, opts)
+  }
+  const sdkParse = async ({ outputDir }) => {
+    calls += 1
+    const callNo = calls
+    runningNow += 1
+    maxConcurrentSeen = Math.max(maxConcurrentSeen, runningNow)
+    try {
+      if (callNo <= 2) { await wait(20); throw new Error('injected non-cancel parse failure #' + callNo) }
+      await mkdir(join(outputDir, 'images'), { recursive: true })
+      await writeFile(join(outputDir, 'full.md'), '# B3 Requeue\n\nSecond run body paragraph.\n')
+      return { content: [{ type: 'text', text: JSON.stringify({ output_path: outputDir }) }] }
+    } finally {
+      runningNow -= 1
+    }
+  }
+  const resolver = new PaperResolver(repository, {
+    logger,
+    maxConcurrent: 1,
+    sdkConfig: () => ({ command: 'uvx', packageSpec: 'mineru-open-api', secret: 'k' }),
+    sdkParse,
+  })
+  const pe = createParseExport({ root: runtimeRoot, repository, slots: resolver, logger, rmImpl })
+  await pe.add([pdfFile])
+  const id = pe.list().items[0].id
+  await pe.startRun(id)
+  await withTimeout(enteredClean, 8000, '旧任务 cleanScratch 进入 rmImpl gate')
+  assert.equal(pe.list().items.find(i => i.id === id)?.status, 'failed')
+  const callsAtGate = calls
+  const rq = await withTimeout(pe.requeue(id), 5000, 'cleanScratch 阻塞期间 requeue')
+  assert.equal(rq.queued, 1)
+  await wait(200)
+  assert.equal(calls, callsAtGate, 'cleanScratch 未完成前新解析不得启动')
+  assert.equal(maxConcurrentSeen, 1, '同 id 无并发两个解析实例')
+  releaseClean()
+  await withTimeout(pe.whenIdle(), 8000, '放行 cleanScratch 后队列排空')
+  const view = pe.list()
+  assert.equal(view.items.length, 0, '新任务成功后从 items 移除')
+  assert.equal(view.done.length, 1, '新任务产出成功写入 done')
+  assert.equal(calls, 3, '第二轮解析恰好跑一次（vlm 一次即成功）')
+  assert.equal(resolver.active, 0, 'active 归零')
+  assert.equal(resolver.slotWaiters.length, 0, 'slotWaiters 清空')
+  assert.equal(uncaught(), 0, '无 uncaughtException')
 })
 
 
