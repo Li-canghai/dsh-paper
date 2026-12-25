@@ -97,13 +97,20 @@ test('清空回收站跳过这类记录而不是崩：它们本来就不在回�
   assert.deepEqual(result.body.failures, [])
 })
 
-test('模型侧同一件事：trash 不报成功，原因写进 failures', async () => {
+test('模型侧同一件事：trash 不报成功，原因写进 failures', async t => {
+  const root = tempRoot(t, 'dsh-paper-item-store-tool-')
+  const repository = new PaperRepository(root)
+  await repository.update(state => {
+    state.documents[A] = { id: A, pdfName: 'legacy.pdf', pdfPath: join(root, 'papers', 'legacy.pdf') }
+  })
+  const { updateItemWithDocLock } = await import('../lib/item-write.js')
   const host = createToolHost({
     ctx: { logger: { info() {}, warn() {}, error() {} } },
-    root: 'C:\\nowhere',
-    repository: {},
+    root,
+    repository,
+    updateItem: (id, fn) => updateItemWithDocLock(repository, id, fn),
     serializeLibrary: operation => operation(),
-    libraryDocumentOf: async () => ({ id: A, pdfName: 'legacy.pdf', pdfPath: 'C:\\papers\\legacy.pdf' }),
+    libraryDocumentOf: async () => ({ id: A, pdfName: 'legacy.pdf', pdfPath: join(root, 'papers', 'legacy.pdf') }),
   })
   const result = await host.runLibraryRequest({ action: 'trash', documentIds: [A] })
   assert.equal(result.ok, false, 'ok 必须是 false')

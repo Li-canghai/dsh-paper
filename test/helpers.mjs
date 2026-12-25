@@ -742,6 +742,15 @@ export function canSpawnChildProcess() {
 }
 
 /** 子进程跑不了时统一的跳过理由（`t.skip` 与 `{ skip }` 两种写法共用）。 */
+/** 给异步断言包一层硬超时（定时器 unref，finally 清理），防止永久挂住 runner。 */
+export function withTimeout(promise, ms = 3000, label = 'operation') {
+  let timer
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(label + ' timed out after ' + ms + 'ms')), ms)
+    timer.unref?.()
+  })
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
+}
 export const NO_SUBPROCESS = '本机沙箱禁止子进程（spawn EPERM），这条用例要真起进程'
 
 // Only use with the picker spawn double. Production dialogs remain Windows-only.
