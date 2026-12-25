@@ -248,10 +248,10 @@ for (const stem of ['attention', 'Renamed Paper']) {
   for (const fail of [false, true]) {
     test(`tool rename and metadata cannot overwrite one another (${stem}, failure=${fail})`, { timeout: 15000 }, async t => {
       const { repository, runtimeRoot, paths } = await seeded(t)
-      await repository.updateDocument(DOC_ID, record => {
+      await repository.withDocumentWrite(DOC_ID, () => repository.updateDocument(DOC_ID, record => {
         record.title = 'Original Title'
         record.bibliography = { doi: '10.1000/old' }
-      })
+      }))
       // Separate repository instances exercise the file lock, not an instance-local queue.
       const other = new PaperRepository(runtimeRoot)
       const host = repo => createToolHost({ repository: repo, root: runtimeRoot, ctx: { logger: {} }, serializeLibrary: operation => operation() })
@@ -294,10 +294,10 @@ for (const stem of ['attention', 'Renamed Paper']) {
 
 test('a metadata writer in another process waits for rename rollback', { timeout: 15000, skip: !canSpawnChildProcess() ? NO_SUBPROCESS : false }, async t => {
   const { repository, runtimeRoot } = await seeded(t)
-  await repository.updateDocument(DOC_ID, record => {
+  await repository.withDocumentWrite(DOC_ID, () => repository.updateDocument(DOC_ID, record => {
     record.title = 'Original Title'
     record.bibliography = { doi: '10.1000/old' }
-  })
+  }))
   let enter, release
   const entered = new Promise(resolve => { enter = resolve })
   const proceed = new Promise(resolve => { release = resolve })
@@ -392,7 +392,7 @@ test('renameDocument：这次用到的元数据要落进记录与 manifest（否
 test('renameDocument：元数据里没有的字段不许覆盖记录里已有的值', async t => {
   const { repository } = await seeded(t)
   // 记录里本来有作者，但这次只有标题可用（PDF 那级没读到作者）。
-  await repository.updateDocument(DOC_ID, record => { record.authors = ['Original Author']; record.year = '1999' })
+  await repository.withDocumentWrite(DOC_ID, () => repository.updateDocument(DOC_ID, record => { record.authors = ['Original Author']; record.year = '1999' }))
   await renameDocument({ repository, documentId: DOC_ID, metadata: { title: 'Only Title' } })
   const record = (await repository.snapshot()).documents[DOC_ID]
   assert.equal(record.title, 'Only Title', '新拿到的标题要落')
@@ -468,7 +468,7 @@ test('renameDocument：文件名已经是目标名时不动（幂等）', async 
 
 test('renameDocument：手动改过名的论文不被自动改名覆盖（抄 Zotero 的粘性）', async t => {
   const { repository } = await seeded(t)
-  await repository.updateDocument(DOC_ID, record => { record.renamedBy = 'manual' })
+  await repository.withDocumentWrite(DOC_ID, () => repository.updateDocument(DOC_ID, record => { record.renamedBy = 'manual' }))
   const blocked = await renameDocument({ repository, documentId: DOC_ID, metadata: { title: 'Auto Title' } })
   assert.equal(blocked.renamed, false)
   assert.equal(blocked.reason, 'manual')
@@ -548,7 +548,7 @@ test('renameAfterParse does not read PDF metadata solely to fill a missing publi
 
 test('renameAfterParse retains an existing publication year when PDF was generated later', async t => {
   const { repository } = await seeded(t)
-  await repository.updateDocument(DOC_ID, record => { record.year = '2017' })
+  await repository.withDocumentWrite(DOC_ID, () => repository.updateDocument(DOC_ID, record => { record.year = '2017' }))
   const outcome = await renameAfterParse({
     repository,
     document: await hydrated(repository),
@@ -571,12 +571,12 @@ test('publishDocument 会继承已有的标题/作者/年份与粘性标记（�
   const { runtimeRoot, repository } = await seeded(t)
   const resolver = new PaperResolver(repository, { logger: { warn() {}, info() {}, error() {} } })
   // 先给记录安上元数据与手动改名标记（模拟「解析过一次」之后的状态）。
-  await repository.updateDocument(DOC_ID, record => {
+  await repository.withDocumentWrite(DOC_ID, () => repository.updateDocument(DOC_ID, record => {
     record.title = 'Original Title'
     record.authors = ['Orig']
     record.year = '2019'
     record.renamedBy = 'manual'
-  })
+  }))
   const record = (await repository.snapshot()).documents[DOC_ID]
   const paths = storePathsOf(runtimeRoot, { id: DOC_ID, pdfName: record.pdfName })
   const markdown = await readFile(paths.markdown, 'utf8')
@@ -623,7 +623,7 @@ test('排队解析：目录元数据经任务记录活到发布那一刻，再�
 test('publishDocument：新的目录元数据覆盖继承来的旧值（arXiv/DOI 的更正优先）', async t => {
   const { runtimeRoot, repository } = await seeded(t)
   const resolver = new PaperResolver(repository, { logger: { warn() {}, info() {}, error() {} } })
-  await repository.updateDocument(DOC_ID, record => { record.title = 'Stale Title'; record.year = '2019' })
+  await repository.withDocumentWrite(DOC_ID, () => repository.updateDocument(DOC_ID, record => { record.title = 'Stale Title'; record.year = '2019' }))
   const record = (await repository.snapshot()).documents[DOC_ID]
   const paths = storePathsOf(runtimeRoot, { id: DOC_ID, pdfName: record.pdfName })
   const published = await resolver.publishDocument({ hash: DOC_ID, name: record.pdfName, path: paths.pdf }, paths.markdown,
@@ -729,7 +729,7 @@ test('renameDocument：键入路径同样要写下 manifest，冷归档后名字
 test('renameDocument：键入改名同时把**显示名**改成这个名字（否则界面看着像没改）', async t => {
   const { repository } = await seeded(t)
   // 这篇的 title 是解析时算错的（真实案例：AgentPoison 被算成 "Broader Impacts"）。
-  await repository.updateDocument(DOC_ID, record => { record.title = 'Broader Impacts' })
+  await repository.withDocumentWrite(DOC_ID, () => repository.updateDocument(DOC_ID, record => { record.title = 'Broader Impacts' }))
   const result = await renameDocument({ repository, documentId: DOC_ID, stem: 'AgentPoison - Red-teaming LLM Agents' })
   assert.equal(result.renamed, true)
   const record = (await repository.snapshot()).documents[DOC_ID]
@@ -739,7 +739,7 @@ test('renameDocument：键入改名同时把**显示名**改成这个名字（�
 
 test('renameDocument：自动改名照旧把元数据标题落进记录（D156），键入路径不带元数据所以不打架', async t => {
   const { repository } = await seeded(t)
-  await repository.updateDocument(DOC_ID, record => { record.title = 'Catalog Title' })
+  await repository.withDocumentWrite(DOC_ID, () => repository.updateDocument(DOC_ID, record => { record.title = 'Catalog Title' }))
   const result = await renameDocument({ repository, documentId: DOC_ID, metadata: { title: 'New Title', authors: ['Zhang'], year: '2024' } })
   assert.equal(result.renamed, true)
   const record = (await repository.snapshot()).documents[DOC_ID]
@@ -750,7 +750,7 @@ test('renameDocument：自动改名照旧把元数据标题落进记录（D156�
 
 test('renameDocument：文件名已经对、只是显示名错时，仍要把显示名改掉并如实报告', async t => {
   const { runtimeRoot, repository, paths } = await seeded(t)
-  await repository.updateDocument(DOC_ID, record => { record.title = 'Broader Impacts' })
+  await repository.withDocumentWrite(DOC_ID, () => repository.updateDocument(DOC_ID, record => { record.title = 'Broader Impacts' }))
   const result = await renameDocument({ repository, documentId: DOC_ID, stem: 'attention' })
   // 文件不用搬，但界面上的字必须变过来 —— 否则用户点了确认看不到任何变化。
   assert.equal(result.renamed, false)
@@ -768,7 +768,7 @@ test('renameDocument：文件名已经对、只是显示名错时，仍要把显
 
 test('renameDocument：显示名与键入的名字相同时不写盘（幂等，reason 仍是 same）', async t => {
   const { repository } = await seeded(t)
-  await repository.updateDocument(DOC_ID, record => { record.title = 'attention' })
+  await repository.withDocumentWrite(DOC_ID, () => repository.updateDocument(DOC_ID, record => { record.title = 'attention' }))
   const result = await renameDocument({ repository, documentId: DOC_ID, stem: 'attention' })
   assert.equal(result.reason, 'same')
   assert.equal(result.titleUpdated, undefined, '没有任何要写的字段时不要假称改了')
@@ -782,9 +782,9 @@ test('renameDocument：显示名与键入的名字相同时不写盘（幂等，
  */
 async function archived(t, { edit, ...options } = {}) {
   const seededWorkspace = await seeded(t, options)
-  if (typeof edit === 'function') await seededWorkspace.repository.updateDocument(DOC_ID, edit)
+  if (typeof edit === 'function') await seededWorkspace.repository.withDocumentWrite(DOC_ID, () => seededWorkspace.repository.updateDocument(DOC_ID, edit))
   // 先标成隐藏再 compact({ hiddenLimit: 0 })：这是 compact 唯一的驱逐路径。
-  await seededWorkspace.repository.updateDocument(DOC_ID, record => { record.hidden = true })
+  await seededWorkspace.repository.withDocumentWrite(DOC_ID, () => seededWorkspace.repository.updateDocument(DOC_ID, record => { record.hidden = true }))
   await seededWorkspace.repository.compact({ hiddenLimit: 0 })
   assert.equal((await seededWorkspace.repository.snapshot()).documents[DOC_ID], undefined, '夹具必须真的把它挪进冷归档')
   return seededWorkspace
@@ -909,7 +909,7 @@ test('renameDocument：热记录改名失败时，manifest 同样退回旧名（
 })
 test('renameDocument：只改显示名失败时，manifest 与冷记录一起退回原样（不许只改一半）', async t => {
   const { repository, paths } = await seeded(t)
-  await repository.updateDocument(DOC_ID, record => { record.title = 'Broader Impacts' })
+  await repository.withDocumentWrite(DOC_ID, () => repository.updateDocument(DOC_ID, record => { record.title = 'Broader Impacts' }))
   const manifestPath = join(paths.dir, 'attention.dsh-paper.json')
   const manifestBefore = await readFile(manifestPath, 'utf8')
 
