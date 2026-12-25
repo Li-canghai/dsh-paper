@@ -484,6 +484,9 @@ $DSH_HOME/runtime/dsh-paper/
     catalog.sqlite-wal / -shm        # 同上；源是 .item.json、library.json 与 manifest，重建即恢复
 ```
 
+**`catalog.sqlite` 投影失效承诺**：本进程经 `writeLibrary` / `writeItem` 的写入通过 `onLibraryWrite` 即时失效；外部或跨进程对 `library.json`、`state.json` 与 `archive/<两位hex>/<id>.json` 冷记录文件的改动（含临时文件 rename 覆盖）由目录与分片 `fs.watch` 监听触发失效。
+**不承诺**外部跨进程直接改写 `library/<documentId>/*.item.json` 时实时推送：这类直写只在本进程下一次 `writeLibrary`/`writeItem` 触发失效后、显式调用 `catalog.synchronize({ force: true })` 或 `catalog.invalidate()` 后、或实例重启重建 catalog 后对投影可见。
+
 **`.item.json` 孤儿合并只在启动维护的 L2 文档写锁内执行，不在读路径做**：`GET /library` 与工具读列表只做纯 `readItem`。
 合并以现役文件对 `starred` / `pinned` / `status` / `trashed` 为权威，标签取并集（现役在前、孤儿按文件名字典序），
 写前对现役与每个孤儿跑严格写前校验（未来 `schemaVersion` 或损坏即整篇跳过且不删孤儿），写入并回读一致后才删除已并入孤儿；

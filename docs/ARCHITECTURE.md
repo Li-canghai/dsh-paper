@@ -826,6 +826,7 @@ Markdown 不在了则保留盘上那份而不是删掉。判据与块缓存的 f
   篇级 `library/<documentId>/<主名>.item.json`，它在子目录里，逐篇监听不可行。失效信号因此
   接在**唯一写入口** `writeAtomic` 上（`onLibraryWrite`），覆盖星标/状态/标签/回收站/进度全部写路径。
   只挂文件监听的后果是**陈旧而不报错**：页面显示一个合理但过期的值（PITFALLS 130）。
+  文件监听（`node:fs` 回调式 `fs.watch`，目录 `root` 的 `library.json`/`state.json` 与 `archive/` 根加两位 hex 分片子目录，`unref`）只覆盖上述库级文件与冷记录外部改动；**外部跨进程直写 `library/<id>/*.item.json` 不承诺实时失效**，仅在本进程下一次 `writeItem`/`writeLibrary`、显式 `invalidate()`/`synchronize({force:true})` 或重启后对投影可见。多代 `start` 用 generation token 防 ABA，dispose 必须调 `libraryCatalog.stop()`。
 - 🔴 **状态快照可以被缓存，但只能被读**：`repository.snapshot()` 按 `state.json` 的
   `mtime:ctime:size` 签名缓存解析结果，返回的对象**深冻结**。要改状态一律走
   `update(mutator)`（它在锁内重新读一份未冻结的副本）；`tasks.json` 的只读读取同理
