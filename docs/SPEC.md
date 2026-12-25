@@ -350,8 +350,10 @@ D128 之后 PDF 本体只留在 runtime（`runtime/dsh-paper/library/<sha256>/`�
 | 翻译写 | `/translate` `/translate-batch` `/translate-retry` `/translate-pause` `/translate-resume` `/translate-cancel` `/translate-models` |
 | 库写 | `/selection` `/rename` `/metadata` `/metadata-conflict-ask` `/library` `/export` `/mirror` `/delete` `/bibliography-import` `/bibliography-export` `/citation-styles` |
 | 阅读器写 | `/open` `/open-pdf` `/gloss` `/marks` `/select-ask` |
-| 管理写 | `/settings` `/mineru-key` `/glossary` |
+| 管理写 | `/settings` `/mineru-key` `/glossary` `/install-dependency` |
 | 字节资源（不经 JSON dispatch） | `/analysis-asset` `/page-image` |
+
+`/install-dependency` 只接受 `body.id` 白名单值（Content-Type `application/json`、上限 1 MiB），安装一旦启动不受插件 dispose 中断，插件级 5 分钟超时走进程树终止。
 
 `/marks` 的 `add` 接受两种请求体：单段（`blockId` + `quote` + `prefix`/`suffix`，与加多段支持之前逐字节一致）
 与多段（`segments: [{ blockId, quote, prefix, suffix, gloss? }]`）。多段在**同一把论文写锁里**逐段落盘、

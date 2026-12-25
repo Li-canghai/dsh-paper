@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, rmSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 /**
@@ -17,9 +17,18 @@ import { fileURLToPath } from 'node:url'
  */
 
 const root = fileURLToPath(new URL('..', import.meta.url))
-const failures = []
-/** 跑不起来但**不是代码问题**的用例（沙箱禁子进程）。它们不阻断发布，但必须被说出来。 */
-const skipped = []
+
+/**
+ * CR-14 纯函数：仅当确属沙箱禁止子进程（无断言失败特征）时允许跳过。
+ * 有 AssertionError / ERR_ASSERTION 一律不跳过，避免把真实回归洗成环境限制。
+ */
+export function shouldSkipAsSandboxError({ status, errorCode, output = '', allowSubprocessTests = false } = {}) {
+  if (allowSubprocessTests) return false
+  if (status === 0) return false
+  if (errorCode === 'EPERM') return true
+  const text = typeof output === 'string' ? output : String(output ?? '')
+  return !/\bAssertionError\b|\bERR_ASSERTION\b/.test(text) && /\b(?:spawn|spawnSync)\b[^\n]*EPERM/.test(text)
+}
 
 /**
  * 删一个**只用于诊断**的临时文件，删不掉就算了。
@@ -47,15 +56,22 @@ const removeQuietly = path => {
   }
 }
 
+function main() {
+const failures = []
+/** 跑不起来但**不是代码问题**的用例（沙箱禁子进程）。它们不阻断发布，但必须被说出来。 */
+const skipped = []
 const run = (label, args, options = {}) => {
   const result = spawnSync(process.execPath, args, { cwd: root, stdio: 'inherit', ...options })
   if (result.status !== 0) failures.push(label + '（退出码 ' + String(result.status ?? 'unset') + '）')
 }
 
-// 1) 源与产物必须同步。两条 sync 脚本的 --check 模式不同步只报错，正好用来当闸门。
+// 1) 源与产物必须同步；与 check.mjs 的静态/冒烟闸门完全对齐。
 run('分片与 lib/client.js 不同步', ['scripts/sync-client-parts.mjs', '--check'])
 run('library-model 源与产物不同步', ['scripts/sync-library-model.mjs', '--check'])
 run('宿主模块与浏览器分片的同名实现已分叉', ['scripts/check-mirrored-helpers.mjs', '--check'])
+run('paper-sheets 与 client.js 内嵌块不同步', ['scripts/sync-paper-sheets.mjs', '--check'])
+run('决策编号文档引用检查失败', ['scripts/check-doc-refs.mjs'])
+run('客户端/工具注册冒烟失败', ['scripts/smoke.mjs'])
 
 // 2) 每个参与运行的模块都得能加载（找语法错，比等 Node import 时才炸早一步）。
 if (existsSync(join(root, 'lib'))) {
@@ -75,7 +91,7 @@ if (existsSync(testDir)) {
   for (const entry of readdirSync(testDir).filter(name => name.endsWith('.test.js')).sort()) {
     // 🔴 输出重定向到**文件**而不是管道：受限沙箱里 pipe 型 stdio 一律 EPERM，
     // 而 inherit 又看不到输出（判断不了"是环境还是代码"）。文件两头都不碰。
-    const logPath = join(root, '.prepack-test.log')
+    const logPath = join(root, `.prepack-test.${process.pid}.log`)
     const fd = openSync(logPath, 'w')
     let result
     try {
@@ -90,7 +106,7 @@ if (existsSync(testDir)) {
     // （metadata-fetch / mineru-sdk / picker / rename），受限沙箱一律 EPERM —— 本机实测：
     // 同一份代码在完整权限下它们全绿。把环境限制当成发布阻断，等于让闸门永远红着，
     // 而永远红着的闸门最后一定会被绕过（这正是它比没有闸门更糟的地方）。
-    if (process.env.DSH_PAPER_ALLOW_SUBPROCESS_TESTS !== '1' && /spawn EPERM|spawnSync .* EPERM/.test(output)) {
+    if (shouldSkipAsSandboxError({ status: result.status, errorCode: result.error?.code, output, allowSubprocessTests: process.env.DSH_PAPER_ALLOW_SUBPROCESS_TESTS === '1' })) {
       skipped.push('test/' + entry + '（沙箱禁止子进程，发布机跑不了这一项）')
       continue
     }
@@ -153,3 +169,9 @@ if (failures.length > 0) {
   process.exit(1)
 }
 console.log('prepack: 源与产物同步、语法通过、测试通过、发布边界干净。')
+}
+
+// 仅在作为脚本直接执行时跑发布闸门；单测 import shouldSkipAsSandboxError 不触发打包/测试。
+if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
+  main()
+}
