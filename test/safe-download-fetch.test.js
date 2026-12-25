@@ -6,7 +6,7 @@ import { Readable } from 'node:stream'
 import { syncBuiltinESMExports } from 'node:module'
 import test from 'node:test'
 
-import { createBoundedDownloader, createPinnedHttpFetch, isBlockedIp, readBoundedBody } from '../lib/safe-download-fetch.js'
+import { createBoundedDownloader, createPinnedHttpFetch, isBlockedIp, isPdfContentType, readBoundedBody } from '../lib/safe-download-fetch.js'
 import { resolvePdfSource } from '../lib/source-resolver.js'
 import { tempRoot, withTimeout } from './helpers.mjs'
 
@@ -176,4 +176,110 @@ test('CR-09 readBoundedBody 直接调用 Content-Length 超限先 cancel 再抛'
   const response = new Response(stream, { headers: { 'content-length': '99999' } })
   await assert.rejects(readBoundedBody(response, 10), /超过大小上限/)
   assert.equal(cancelled, true)
+})
+
+const MIB = 1024 * 1024
+
+test('CR-09 修复 a/d：resolveUrl 对 12 MiB 真流 text/html 在约 5 MiB 处边读边拒并 cancel，错误文案不泄露 URL query', { timeout: 20000 }, async t => {
+  const root = tempRoot(t, 'dsh-paper-cr09-html-cap-')
+  const TOTAL = 12 * MIB
+  const CHUNK = MIB
+  let pulledBytes = 0, cancels = 0
+  const stream = new ReadableStream({
+    pull(controller) {
+      if (pulledBytes >= TOTAL) { controller.close(); return }
+      controller.enqueue(new Uint8Array(CHUNK).fill(0x61))
+      pulledBytes += CHUNK
+    },
+    cancel() { cancels += 1 },
+  }, { highWaterMark: 0 })
+  const htmlFetch = async () => new Response(stream, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } })
+  const resolved = await withTimeout(resolvePdfSource('https://landing.example/landing?token=SUPERSECRET_QUERY', { fetch: htmlFetch, tmpRoot: root }), 8000, '12MiB HTML cap')
+  assert.equal(resolved.items.length, 0)
+  assert.equal(resolved.failures.length, 1)
+  const errText = resolved.failures[0].error
+  assert.match(errText, /超过大小上限/)
+  assert.ok(pulledBytes < TOTAL && pulledBytes <= 6 * MIB, '实际拉取远小于 12 MiB（约 5 MiB 边界即停），实拉 ' + pulledBytes)
+  assert.ok(cancels >= 1, '超限处调用了 cancel（cancels=' + cancels + '），非读完再报错')
+  assert.equal(errText.includes('SUPERSECRET_QUERY'), false)
+  assert.equal(/token=/i.test(errText), false)
+})
+
+test('CR-09 修复 b/d：text/html 带 Content-Length > 5 MiB 在预检阶段 0 字节拉正文即 cancel，错误不含 query', { timeout: 20000 }, async t => {
+  const root = tempRoot(t, 'dsh-paper-cr09-html-cl-')
+  let pulledBytes = 0, cancels = 0
+  const stream = new ReadableStream({
+    pull(controller) { controller.enqueue(new Uint8Array(MIB)); pulledBytes += MIB },
+    cancel() { cancels += 1 },
+  }, { highWaterMark: 0 })
+  const clFetch = async () => new Response(stream, {
+    status: 200,
+    headers: { 'content-type': 'text/html', 'content-length': String(12 * MIB) },
+  })
+  const resolved = await withTimeout(resolvePdfSource('https://landing.example/page?access_token=LEAKME', { fetch: clFetch, tmpRoot: root }), 8000, 'HTML CL precheck')
+  assert.equal(resolved.items.length, 0)
+  assert.equal(resolved.failures.length, 1)
+  assert.match(resolved.failures[0].error, /Content-Length|超过大小上限/)
+  assert.equal(pulledBytes, 0, 'Content-Length 预检在拉正文前拒绝（pulledBytes=0）')
+  assert.ok(cancels >= 1, '预检拒绝时取消了响应流')
+  assert.equal(resolved.failures[0].error.includes('LEAKME'), false)
+  assert.equal(/token=/i.test(resolved.failures[0].error), false)
+})
+
+test('CR-09 修复 c：HTML 慢正文/慢响应头超时中止并销毁流/socket；PDF 切到 PDF 预算且 6 MiB PDF 正常通过', { timeout: 20000 }, async t => {
+  // 1) 内存 HTML 慢正文：注入短 timeoutMs=60（HTML 预算），timeoutMsPdf=2000 证明非 PDF 不会切到 PDF 预算
+  let nodeDestroyed = false, cancels = 0
+  const nodeStream = new Readable({ read() {} })
+  const origDestroy = nodeStream.destroy.bind(nodeStream)
+  nodeStream.destroy = (...a) => { nodeDestroyed = true; cancels += 1; return origDestroy(...a) }
+  nodeStream.push(Buffer.alloc(1024, 1))
+  t.after(() => { nodeStream.destroy() })
+  const dl = createBoundedDownloader({
+    fetchImpl: async () => new Response(Readable.toWeb(nodeStream), { status: 200, headers: { 'content-type': 'text/html' } }),
+  })
+  await assert.rejects(
+    withTimeout(dl('https://slow.example/never-body?k=SECRET', {
+      maxBytes: 5 * MIB, timeoutMs: 60, timeoutMsPdf: 2000,
+      maxBytesForResponse: r => (isPdfContentType(r.headers?.get('content-type')) ? 256 * MIB : 5 * MIB),
+    }), 2000, 'HTML slow body short timeout'),
+    err => { assert.match(err.message, /超时/); assert.equal(err.message.includes('SECRET'), false); return true }
+  )
+  assert.equal(nodeDestroyed, true, '超时取消底层 Node 流销毁')
+  assert.ok(cancels >= 1)
+
+  // 2) PDF 响应头确认后切换预算：HTML 预算 60ms 不够用，PDF 150ms 后首字节仍在 PDF 预算内成功
+  const pdfStream = new ReadableStream({
+    start(controller) { setTimeout(() => { controller.enqueue(new Uint8Array(Buffer.from('%PDF-1.7 delayed pdf'))); controller.close() }, 150).unref?.() },
+  }, { highWaterMark: 0 })
+  const pdfDl = createBoundedDownloader({
+    fetchImpl: async () => new Response(pdfStream, { status: 200, headers: { 'content-type': 'application/pdf' } }),
+  })
+  const pdfRes = await withTimeout(pdfDl('https://cdn.example/ok.pdf', {
+    maxBytes: 5 * MIB, timeoutMs: 60, timeoutMsPdf: 5000,
+    maxBytesForResponse: r => (isPdfContentType(r.headers?.get('content-type')) ? 256 * MIB : 5 * MIB),
+  }), 3000, 'PDF switched budget')
+  assert.equal(pdfRes.bytes.toString(), '%PDF-1.7 delayed pdf')
+
+  // 3) 真本地 server 慢响应头（永不回 header）：短 timeoutMs 触发 request abort 并关闭服务端 socket
+  const srv = await listenServer(t, () => { /* hang headers */ })
+  let headerSockClosed = false
+  srv.server.on('connection', sock => sock.once('close', () => { headerSockClosed = true }))
+  const boundedSrv = createBoundedDownloader({
+    fetchImpl: createPinnedHttpFetch({ allowPrivateHosts: ['127.0.0.1'] }),
+    allowPrivateHosts: ['127.0.0.1'],
+  })
+  await assert.rejects(withTimeout(boundedSrv(srv.origin + '/hang-headers', { maxBytes: 1024, timeoutMs: 80 }), 3000, 'slow header timeout'), /超时/)
+  const deadline = Date.now() + 2000
+  while (!headerSockClosed && Date.now() < deadline) await new Promise(r => setTimeout(r, 20))
+  assert.equal(headerSockClosed, true, '慢头超时销毁底层 socket')
+
+  // 4) 6 MiB application/pdf 经 resolvePdfSource 首跳正常下载（不受 HTML 5 MiB 误杀）
+  const root = tempRoot(t, 'dsh-paper-cr09-pdf6m-')
+  const bigPdf = Buffer.alloc(6 * MIB, 0x62)
+  Buffer.from('%PDF-1.7\n').copy(bigPdf, 0)
+  const pdfFetch = async () => new Response(new Uint8Array(bigPdf), { status: 200, headers: { 'content-type': 'application/pdf' } })
+  const okResolved = await withTimeout(resolvePdfSource('https://cdn.example/six-mib.pdf', { fetch: pdfFetch, tmpRoot: root }), 10000, '6 MiB PDF download')
+  assert.equal(okResolved.failures.length, 0, JSON.stringify(okResolved.failures))
+  assert.equal(okResolved.items.length, 1)
+  assert.equal((await readFile(okResolved.items[0].pdfPath)).byteLength, 6 * MIB)
 })
