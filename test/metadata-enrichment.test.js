@@ -486,11 +486,18 @@ test('a new DOI import retains its identifier and fills missing facts after pars
   await writeFile(join(runtime, 'mineru.json'), JSON.stringify({ schemaVersion: 1, key: 'fixture-key' }))
   const tools = new Map()
   let enriched = 0
+  // CR-09：生产默认下载改走固定 IP pinnedFetch 不再读全局 globalThis.fetch；此处显式注入受控 fetch 替身。
+  const fixtureFetch = async url => {
+    if (String(url) === 'https://api.crossref.org/works/10.1234/test') return json({ message: crossref({ link: [{ URL: 'https://publisher.test/paper.pdf', 'content-type': 'application/pdf' }] }) })
+    if (String(url) === 'https://publisher.test/paper.pdf') return new Response('%PDF-1.7 import fixture', { headers: { 'content-type': 'application/pdf' } })
+    throw new Error('unexpected fixture URL')
+  }
   apply({ logger: { info() {}, warn() {}, error() {} }, get: () => undefined, on: () => () => {},
     inject(names, cb) {
       if (names.includes('tools')) cb({ tools: { register(tool) { tools.set(tool.name, tool) } } })
       if (names.includes('connection')) cb({ connection: { fetch: { register() {} } } })
     } }, { runtimeDir: runtime,
+    fetch: fixtureFetch,
     metadataResolver: createMetadataResolver({ fetchImpl: async () => { enriched++; return json({ message: crossref() }) } }),
     readPdfMetadata: async () => ({ title: '', author: '', created: '' }),
     sdkParse: async ({ outputDir }) => {
@@ -499,13 +506,7 @@ test('a new DOI import retains its identifier and fills missing facts after pars
       return { extract_path: join(outputDir, 'full.md') }
     },
   })
-  const previousFetch = globalThis.fetch
   try {
-    globalThis.fetch = async url => {
-      if (String(url) === 'https://api.crossref.org/works/10.1234/test') return json({ message: crossref({ link: [{ URL: 'https://publisher.test/paper.pdf', 'content-type': 'application/pdf' }] }) })
-      if (String(url) === 'https://publisher.test/paper.pdf') return new Response('%PDF-1.7 import fixture', { headers: { 'content-type': 'application/pdf' } })
-      throw new Error('unexpected fixture URL')
-    }
     const result = await tools.get('Paper_analysis').execute({ source: '10.1234/test', wait_ms: 10000 }, { agent: { session: { id: 'reader', header: { cwd: root } } } })
     assert.equal(result.ok, true, JSON.stringify(result))
     assert.equal(result.mode, 'result')
@@ -517,7 +518,6 @@ test('a new DOI import retains its identifier and fills missing facts after pars
     assert.equal(metadata.metadataSources.publisher.provider, 'crossref')
     assert.equal(enriched, 1)
   } finally {
-    globalThis.fetch = previousFetch
     await waitForQuietRuntime(runtime)
   }
 })
