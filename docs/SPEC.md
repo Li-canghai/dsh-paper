@@ -484,6 +484,12 @@ $DSH_HOME/runtime/dsh-paper/
     catalog.sqlite-wal / -shm        # 同上；源是 .item.json、library.json 与 manifest，重建即恢复
 ```
 
+**`.item.json` 孤儿合并只在启动维护的 L2 文档写锁内执行，不在读路径做**：`GET /library` 与工具读列表只做纯 `readItem`。
+合并以现役文件对 `starred` / `pinned` / `status` / `trashed` 为权威，标签取并集（现役在前、孤儿按文件名字典序），
+写前对现役与每个孤儿跑严格写前校验（未来 `schemaVersion` 或损坏即整篇跳过且不删孤儿），写入并回读一致后才删除已并入孤儿；
+合并后标签超过 20 条时只把前 20 条写入现役，并把源孤儿改名为 `<主名>.item.overflow-<uuid>.bak` 退出 `.item.json` 扫描，
+备份原字节保留在盘上供手工恢复，后续维护不再读入以免已删标签复活。
+
 另有几处不在上面这棵树里、但属于同一次删除的范围：页面图缓存 `page-images/pages/<id>/`、
 任务清单 `tasks.json`、留痕账本 `trash-log.json`（**刻意保留**）、
 `pdf-analysis-downloads/`（`Paper_analysis` 的下载件落地处，`/mirror` 会以 `inside-runtime` 拒绝它）。
