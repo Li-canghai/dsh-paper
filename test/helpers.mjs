@@ -310,7 +310,7 @@ export async function seedStoredDocument(root, {
   return { pdf, documentId, assetsDir, markdownPath, contentPath, statePath }
 }
 
-export function loadClient(react = createReactStub(), primitives = createPrimitivesStub(), windowExtras = {}, modules = {}) {
+export function loadClient(react = createReactStub(), primitives = createPrimitivesStub(), windowExtras = {}, modules = {}, documentExtras = {}) {
   let definition
   // `windowExtras` adds browser capabilities the suite needs to drive (selection, for the
   // reader's highlight capture). They land on the injected window — the bundle closes over
@@ -319,6 +319,7 @@ export function loadClient(react = createReactStub(), primitives = createPrimiti
   const fakeDocument = {
     createElement: () => ({ dataset: {}, style: {}, textContent: '', remove() {} }),
     head: { appendChild() {} },
+    ...documentExtras,
   }
   new Function('window', 'document', readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8'))(fakeWindow, fakeDocument)
   // The names the bundle actually asked for, in order: a spec that must prove the
@@ -332,7 +333,7 @@ export function loadClient(react = createReactStub(), primitives = createPrimiti
     if (name === '@deepseek-ai/dsh-client-ui-model-selection/client') return modelSelectionFixture
     throw new Error(`unexpected client dependency: ${name}`)
   })
-  return { client, required }
+  return { client, required, document: fakeDocument }
 }
 
 /** The platform module the client half takes MarkdownText from (it is a shell seed-table key). */
