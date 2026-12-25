@@ -165,3 +165,29 @@ test('CR-01 #6 settleOrphanItems 与 renameDocument 并发交错：结果只落�
 })
 
 function dirnamePath(p) { return p.slice(0, Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'))) }
+
+test('B2 回归：mergeOrphanItemRecords 只用 normalizeItem 后的标签，非字符串丢弃且仅多输入总和 >20 才 overflow', { timeout: 20000 }, () => {
+  const rLive = mergeOrphanItemRecords({ tags: Array.from({ length: 21 }, (_, i) => 'L' + i) }, [])
+  assert.equal(rLive.item.tags.length, 20)
+  assert.equal(rLive.union.length, 20)
+  assert.equal(rLive.tagOverflow, false)
+
+  const rOrphan = mergeOrphanItemRecords({ tags: [] }, [{ tags: Array.from({ length: 21 }, (_, i) => 'O' + i) }])
+  assert.equal(rOrphan.item.tags.length, 20)
+  assert.equal(rOrphan.union.length, 20)
+  assert.equal(rOrphan.tagOverflow, false)
+
+  const rMix = mergeOrphanItemRecords({ tags: [123, null, { a: 1 }, ['x'], true, {}, '', '  keep  ', 'Keep'] }, [{ tags: [42, null, 'Other'] }])
+  assert.deepEqual(rMix.union, ['keep', 'Other'], '非字符串一律丢弃，不 String 强转，大小写去重保留首次写法')
+  assert.deepEqual(rMix.item.tags, ['keep', 'Other'])
+
+  const l15 = Array.from({ length: 15 }, (_, i) => 'A' + i)
+  const o10 = Array.from({ length: 10 }, (_, i) => 'B' + i)
+  const p10 = Array.from({ length: 10 }, (_, i) => 'C' + i)
+  const rMulti = mergeOrphanItemRecords({ tags: l15 }, [{ tags: o10 }, { tags: p10 }])
+  assert.equal(rMulti.union.length, 35)
+  assert.equal(rMulti.tagOverflow, true)
+  assert.equal(rMulti.item.tags.length, 20)
+  assert.deepEqual(rMulti.item.tags, rMulti.union.slice(0, 20))
+  assert.deepEqual(rMulti.item.tags.slice(0, 15), l15, '现役标签全在前不被挤掉')
+})

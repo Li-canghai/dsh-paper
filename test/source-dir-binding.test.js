@@ -400,3 +400,74 @@ test('CR-08: rename 与并发 rebind 交错不产生不一致 sourceDir', { time
   }
   await waitForQuietRuntime(runtime)
 })
+
+for (const cold of [false, true]) {
+  test('B1 CR-08 墓碑拒绝源目录写入（' + (cold ? '冷记录' : '热记录') + '：rebind/unbind 与 /library bind 全拒绝且字节不变，去墓碑后正常）', { timeout: 25000 }, async t => {
+    const { repository, id, runtime, root, pdfPath } = await seed(t, cold ? 'dsh-paper-b1-cold-' : 'dsh-paper-b1-hot-')
+    const { copyFile } = await import('node:fs/promises')
+    if (cold) {
+      await repository.withDocumentWrite(id, () => repository.updateDocument(id, d => { d.hidden = true }))
+      await repository.compact({ hiddenLimit: 0 })
+      assert.equal((await repository.snapshot()).documents[id], undefined)
+      assert.ok(await repository.archivedDocument(id))
+    }
+    const bindDir = join(root, 'bind-tomb-dir')
+    const rebindDir = join(root, 'rebind-tomb-dir')
+    await mkdir(bindDir, { recursive: true })
+    await mkdir(rebindDir, { recursive: true })
+    const copiedPdf = join(bindDir, 'copy.pdf')
+    await copyFile(pdfPath, copiedPdf)
+    const api = host({ runtimeDir: runtime })
+    await new Promise(r => setTimeout(r, 400))
+    assert.equal(await waitForQuietRuntime(runtime), true)
+
+    await repository.update(s => { s.purgeTombstones = { ...(s.purgeTombstones ?? {}), [id]: { at: '2026-12-25T12:00:00.000Z', pdfName: 'attention.pdf' } } })
+    assert.ok((await repository.snapshot()).purgeTombstones?.[id], '墓碑已写入 state')
+
+    const { documentPaths } = await import('../lib/portable.js')
+    const { hydrateDocument } = await import('../lib/portable.js')
+    const recBefore = structuredClone(cold ? await repository.archivedDocument(id) : (await repository.snapshot()).documents[id])
+    const statePath = join(runtime, 'state.json')
+    const stateBefore = await readFile(statePath)
+    const manifestPath = documentPaths(hydrateDocument(recBefore)).manifestPath
+    const manifestBefore = await readFile(manifestPath)
+    const archivePath = repository.archivePath(id)
+    let archiveBefore = null
+    try { archiveBefore = await readFile(archivePath) } catch {}
+
+    const tool = api.tools.get('Paper_library')
+    const u = await withTimeout(tool.execute({ action: 'unbind', paper: id }, {}), 8000, 'tomb unbind')
+    assert.equal(u.ok, false, JSON.stringify(u))
+    assert.match(String(u.notice ?? ''), /PURGED|正在永久删除/, 'unbind 拒绝须含 PURGED 语义：' + JSON.stringify(u))
+
+    const rb = await withTimeout(tool.execute({ action: 'rebind', paper: id, dir: rebindDir }, {}), 8000, 'tomb rebind')
+    assert.equal(rb.ok, false, JSON.stringify(rb))
+    assert.match(String(rb.notice ?? ''), /PURGED|正在永久删除/, 'rebind 拒绝须含 PURGED 语义：' + JSON.stringify(rb))
+
+    const b = await withTimeout(api.post('/library', { action: 'bind', dir: bindDir }), 8000, 'tomb route bind')
+    assert.equal(b.status, 409, JSON.stringify(b.body))
+    assert.equal(b.body.code, 'PURGED')
+    assert.match(b.body.error, /PURGED/)
+    assert.equal(b.body.bound, undefined, '拒绝时不返回成功 bound 列表')
+
+    assert.deepEqual(await readFile(statePath), stateBefore, 'state.json 字节不得改变')
+    assert.deepEqual(await readFile(manifestPath), manifestBefore, 'manifest 字节不得改变')
+    if (archiveBefore !== null) assert.deepEqual(await readFile(archivePath), archiveBefore, 'archive 字节不得改变')
+    const recAfter = cold ? await repository.archivedDocument(id) : (await repository.snapshot()).documents[id]
+    assert.equal(recAfter.sourceDir, recBefore.sourceDir)
+    assert.equal(recAfter.sourcePdfPath, recBefore.sourcePdfPath)
+
+    // 无墓碑对照：清除墓碑后解绑与补绑照常成功
+    await repository.update(s => { delete s.purgeTombstones[id] })
+    assert.equal(await waitForQuietRuntime(runtime), true)
+    const uOk = await withTimeout(tool.execute({ action: 'unbind', paper: id }, {}), 8000, 'control unbind')
+    assert.equal(uOk.ok, true, JSON.stringify(uOk))
+    const bOk = await withTimeout(api.post('/library', { action: 'bind', dir: bindDir }), 8000, 'control bind')
+    assert.equal(bOk.status, 200, JSON.stringify(bOk.body))
+    assert.equal(bOk.body.bound.length, 1)
+    const recOk = cold ? await repository.archivedDocument(id) : (await repository.snapshot()).documents[id]
+    assert.equal(recOk.sourceDir, bindDir)
+    assert.equal(recOk.sourcePdfPath, copiedPdf)
+    assert.equal(await waitForQuietRuntime(runtime), true)
+  })
+}
