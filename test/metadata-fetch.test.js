@@ -370,14 +370,18 @@ async function withinTest(promise, t, ms = 12000) {
 }
 
 /** Mock metadata-proxy.ps1 children; stdout is held until the test explicitly responds. */
-function heldProxyChildren() {
+function heldProxyChildren({ deferKillClose = false } = {}) {
   const children = []; let spawned = 0, killed = 0, closed = 0
   const spawnImpl = () => {
     spawned += 1
     const child = new EventEmitter()
     child.stdin = new PassThrough(); child.stdout = new PassThrough()
     child.on('close', () => { closed += 1 })
-    child.kill = () => { killed += 1; queueMicrotask(() => child.emit('close', null, 'SIGTERM')); return true }
+    child.kill = () => {
+      killed += 1
+      if (!deferKillClose) queueMicrotask(() => child.emit('close', null, 'SIGTERM'))
+      return true
+    }
     child.stdin.on('finish', () => {
       const payload = JSON.parse(child.stdin.read().toString())
       children.push({ child, payload })
@@ -525,6 +529,57 @@ test('PERF-07a 同 URL 两调用者取消一个不杀共享子进程；全部取
     assert.equal(mock.spawned(), 3, '全部取消后 inflight 已移除，下一次重试重新 spawn')
     respondProxy(mock.children[2], null)
     assert.equal((await (await retry).json()).path, '/metadata?all-cancel=1')
+  })(), t, 10000)
+})
+
+test('PERF-07a 全部等待者取消后、旧 child close 前的新未取消请求跳过垂死记录并新建', { timeout: 12000 }, async t => {
+  const f = await network(t)
+  const mock = heldProxyChildren({ deferKillClose: true })
+  const transport = createMetadataFetch({ platform: 'win32', env: {}, spawnImpl: mock.spawnImpl })
+  let oldClosed = false, secondClosed = false
+  t.after(async () => {
+    // 失败路径也手动收尾，保证 dispose 不等待一个永不 close 的 mock child。
+    if (!oldClosed && mock.children[0] !== undefined) { oldClosed = true; mock.children[0].child.emit('close', null, 'SIGTERM') }
+    if (!secondClosed && mock.children[1] !== undefined) { secondClosed = true; mock.children[1].child.emit('close', null, 'SIGTERM') }
+    await transport.dispose()
+  })
+  await withinTest((async () => {
+    const a = new AbortController(), b = new AbortController()
+    const first = transport.fetch(f.target, { signal: a.signal })
+    const second = transport.fetch(f.target, { signal: b.signal })
+    await waitFor(() => mock.children.length === 1, t)
+    a.abort(); b.abort()
+    await assert.rejects(first, error => error.name === 'AbortError' || error.code === 'ABORT_ERR')
+    await assert.rejects(second, error => error.name === 'AbortError' || error.code === 'ABORT_ERR')
+    assert.equal(mock.killed(), 1, '全部等待者取消后旧 child 已被 kill')
+    assert.equal(mock.closed(), 0, '旧 child 还没 close，垂死记录仍可能留在 inflight')
+    assert.equal(oldClosed, false)
+
+    // 修复前这里会命中已 abort 的旧 record，跟随旧 child 的 close 一起拒绝。
+    const third = transport.fetch(f.target)
+    await waitFor(() => mock.children.length === 2, t)
+    assert.equal(mock.spawned(), 2, '第三个未取消请求新建第 2 个 child，不复用垂死记录')
+    assert.equal(mock.killed(), 1, '新请求不重复 kill 已取消的旧 child')
+
+    // 让旧 child 在新 record 仍在飞时迟到 close；旧 finally 的身份判断必须保住新 record。
+    oldClosed = true
+    mock.children[0].child.emit('close', null, 'SIGTERM')
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(mock.closed(), 1)
+    assert.equal(mock.killed(), 1)
+    const fourth = transport.fetch(f.target)
+    assert.equal(mock.spawned(), 2, '旧 child 迟到 close 没删掉新 inflight，第四个调用者仍合流到第 2 个 child')
+
+    secondClosed = true
+    respondProxy(mock.children[1], null)
+    const [thirdResponse, fourthResponse] = await Promise.all([third, fourth])
+    assert.equal((await thirdResponse.json()).path, '/metadata', '第三个请求在第 2 个子进程正常返回时成功')
+    assert.equal((await fourthResponse.json()).path, '/metadata', '旧 child 迟到 close 后合流的新调用也成功')
+    assert.equal(mock.spawned(), 2)
+    assert.equal(mock.killed(), 1)
+    assert.equal(mock.closed(), 2)
+    assert.equal((await (await transport.fetch(f.target)).json()).path, '/metadata')
+    assert.equal(mock.spawned(), 2, '旧 child 迟到 close 没清掉第 2 个 child 成功写入的缓存')
   })(), t, 10000)
 })
 
