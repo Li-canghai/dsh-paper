@@ -21,6 +21,7 @@ import { inspectPdf } from '../lib/documents.js'
 import { analysisPathsOf, writeAnalysisBundle, writeFileAtomicGuarded } from '../lib/portable.js'
 import { stampOutlineRevision } from '../lib/revisions.js'
 import { replaceStateFile } from '../lib/storage.js'
+import { buildOutline, outlineFileText } from '../lib/outline.js'
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
 
@@ -410,17 +411,30 @@ test('CR-03 三处漏网写与 state 门禁单测：guarded outline/tex 写、st
   await assert.rejects(replaceStateFile(tmpState, statePath, async (f, t2) => { renameCalls += 1; return rename(f, t2) }, [], { shouldCommit: () => false }), err => err.code === 'RESOLVER_CLOSED')
   assert.equal(renameCalls, 0, 'shouldCommit=false 时 replaceStateFile 不发起 rename')
 
-  // stampOutlineRevision 关闭时返回 false 且目标 outline 字节不变、自定义 replaceFileImpl 不调
+  // stampOutlineRevision：合法版本头目录，shouldCommit=true 控制组可写、false 时两条 replace 路径均零写入
   const outlinePath = join(root, 'o.outline.md')
   const mdPath = join(root, 'o.md')
-  await writeFile(mdPath, '# One\n\nBody\n')
-  await writeFile(outlinePath, '<!-- outline-version: 99 -->\n- old\n')
-  let replaceCalled = 0
-  const r = await withTimeout(stampOutlineRevision({ markdownPath: mdPath, outlinePath }, { shouldCommit: () => false, replaceFileImpl: async () => { replaceCalled += 1 } }), 4000, 'stamp closed')
-  assert.equal(r, false)
-  assert.equal(replaceCalled, 0)
-  assert.equal(await readFile(outlinePath, 'utf8'), '<!-- outline-version: 99 -->\n- old\n')
-  assert.deepEqual((await readdir(root)).filter(n => n.endsWith('.tmp') && n !== 's.tmp'), [], 'stamp 失败 finally 清理临时文件')
+  await writeFile(mdPath, '# One\n\nBody paragraph\n')
+  await writeFile(outlinePath, outlineFileText(buildOutline('# One\n\nBody paragraph\n', 40000), 40000))
+  const firstStamp = await withTimeout(stampOutlineRevision({ markdownPath: mdPath, outlinePath }), 4000, 'initial stamp')
+  assert.equal(firstStamp, true, '首次合法 stamp 应真正写目录')
+  await new Promise(r => setTimeout(r, 20))
+  await writeFile(mdPath, '# One CHANGED TITLE\n\nBody paragraph with extra length\n')
+  let replaceTrueCalls = 0
+  const rTrue = await stampOutlineRevision({ markdownPath: mdPath, outlinePath }, { shouldCommit: () => true, replaceFileImpl: async (tmp, dest) => { replaceTrueCalls += 1; return rename(tmp, dest) } })
+  assert.equal(rTrue, true)
+  assert.equal(replaceTrueCalls, 1)
+  await writeFile(mdPath, '# One SECOND CHANGE\n\nBody paragraph changed again more\n')
+  const beforeFalseOutline = await readFile(outlinePath, 'utf8')
+  let replaceFalseCalls = 0
+  const rFalse = await withTimeout(stampOutlineRevision({ markdownPath: mdPath, outlinePath }, { shouldCommit: () => false, replaceFileImpl: async () => { replaceFalseCalls += 1 } }), 4000, 'stamp closed custom')
+  assert.equal(rFalse, false)
+  assert.equal(replaceFalseCalls, 0, 'shouldCommit=false 时自定义 replaceFileImpl 不得调用')
+  assert.equal(await readFile(outlinePath, 'utf8'), beforeFalseOutline)
+  const rDefault = await stampOutlineRevision({ markdownPath: mdPath, outlinePath }, { shouldCommit: () => false })
+  assert.equal(rDefault, false)
+  assert.equal(await readFile(outlinePath, 'utf8'), beforeFalseOutline)
+  assert.deepEqual((await readdir(root)).filter(n => n.endsWith('.tmp') && n !== 's.tmp'), [], 'stamp 各路径不残留临时文件')
 })
 
 test('CR-03 writeAnalysisBundle 在 shouldCommit 中途关闭时内部回滚不受门禁拦截并抛 RESOLVER_CLOSED', { timeout: 20000 }, async t => {
