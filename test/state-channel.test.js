@@ -13,6 +13,16 @@ import test from 'node:test'
 
 import { loadClient } from './helpers.mjs'
 
+async function within(promise, t, ms = 2000) {
+  let timer
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('state-channel test timed out')), ms) }),
+    ])
+  } finally { clearTimeout(timer) }
+}
+
 /** 手控定时器：记下每次排程的间隔，`tick` 只跑出下一个到期回调。 */
 function fakeTimers() {
   const timers = new Map()
@@ -160,4 +170,87 @@ test('失败会通知订阅者，并允许手动那一路自己处理', async ()
   await assert.rejects(() => channel.poll('session-1', { force: true }), /boom/)
   assert.deepEqual(failures, ['boom'])
   off()
+})
+
+test('没有订阅者的裸 poll 保留去重壳；发生订阅并退订后才删除 entry', async t => {
+  const { channel, timers } = makeChannel()
+  t.after(() => channel.stop())
+  const first = await within(channel.poll('session-1', { force: true }), t)
+  assert.ok(first && Array.isArray(first.jobs))
+  assert.equal(await within(channel.poll('session-1'), t), null, 'bare poll keeps text for non-force dedupe')
+  const seen = []
+  const off = channel.subscribe('session-1', { onState: value => seen.push(value) })
+  assert.equal(seen.length, 1, 'existing cached value still delivered to a subscriber')
+  off()
+  assert.equal(timers.timers.size, 0, 'last unsubscribe clears its timer before dropping the entry')
+  const afterDrop = await within(channel.poll('session-1'), t)
+  assert.ok(afterDrop && Array.isArray(afterDrop.jobs), 'a new bare entry parses the same text after the old entry was dropped')
+  assert.equal(await within(channel.poll('session-1'), t), null, 'new bare entry again dedupes non-force polls')
+})
+
+test('退订时仍有在飞请求：finally 删除 orphan entry，不重挂 timer', async t => {
+  const client = loadClient().client
+  const timers = fakeTimers()
+  let releaseFirst
+  let requests = 0
+  const channel = client.createStateChannel({
+    request: () => { requests += 1; return requests === 1 ? new Promise(resolve => { releaseFirst = resolve }) : Promise.resolve(stateText()) },
+    setTimer: timers.setTimer, clearTimer: timers.clearTimer,
+  })
+  t.after(() => channel.stop())
+  const off = channel.subscribe('session-1', {})
+  const flight = channel.poll('session-1')
+  off()
+  assert.equal(timers.timers.size, 0, 'unsubscribe already cleared timer even while request is in flight')
+  releaseFirst(stateText())
+  const value = await within(flight, t)
+  assert.ok(value && Array.isArray(value.jobs))
+  assert.equal(timers.timers.size, 0, 'orphan finally must not re-arm a timer')
+  const fresh = await within(channel.poll('session-1'), t)
+  assert.ok(fresh && Array.isArray(fresh.jobs), 'entry was deleted so the next bare poll parses anew')
+  assert.equal(requests, 2)
+})
+
+test('退订后重订阅同一会话：旧请求的 finally 按身份与 orphaned 保留新 entry', async t => {
+  const client = loadClient().client
+  const timers = fakeTimers()
+  let releaseFirst
+  let requests = 0
+  const channel = client.createStateChannel({
+    request: () => { requests += 1; return requests === 1 ? new Promise(resolve => { releaseFirst = resolve }) : Promise.resolve(stateText()) },
+    setTimer: timers.setTimer, clearTimer: timers.clearTimer,
+  })
+  t.after(() => channel.stop())
+  const off = channel.subscribe('session-1', {})
+  const flight = channel.poll('session-1')
+  off()
+  const seen = []
+  const offAgain = channel.subscribe('session-1', { onState: value => seen.push(value) })
+  releaseFirst(stateText())
+  await within(flight, t)
+  assert.equal(requests, 1)
+  assert.equal(seen.length, 1, 'resubscribed listener receives the completing in-flight result')
+  assert.equal(await within(channel.poll('session-1'), t), null, 'new entry text was kept; old finally did not delete it')
+  assert.equal(requests, 2, 'a non-force poll still performs its request and dedupes against retained text')
+  offAgain()
+  assert.equal(timers.timers.size, 0)
+})
+
+test('两个订阅者只退订一个：entry 仍非 orphan，另一订阅者继续收状态', async t => {
+  const { channel, timers, requests } = makeChannel()
+  t.after(() => channel.stop())
+  const seenB = []
+  const offA = channel.subscribe('session-1', {})
+  const offB = channel.subscribe('session-1', { onState: value => seenB.push(value) })
+  offA()
+  assert.equal(timers.timers.size, 1)
+  await within(timers.tick(), t)
+  assert.equal(requests(), 1)
+  assert.equal(seenB.length, 1)
+  const before = requests()
+  assert.equal(await within(channel.poll('session-1'), t), null)
+  assert.equal(requests(), before + 1)
+  assert.equal(timers.timers.size, 1)
+  offB()
+  assert.equal(timers.timers.size, 0)
 })
