@@ -265,34 +265,49 @@ test('purgeDocument cleans the cold archive locator too', async t => {
   assert.equal(await exists(join(runtimeRoot, 'archive', DOC_ID.slice(0, 2))), false, '空分片目录一并收走')
 })
 
-test('a failed cold locator removal rejects before deleting assets and remains retryable', async t => {
+test('removeArchivedDocument 失败：墓碑与冷定位/state 记录保留可幂等重试，重试后彻底清理（CR-05）', async t => {
   const { runtimeRoot, repository, paths } = await seeded(t)
   await repository.writeArchivedRecord((await repository.snapshot()).documents[DOC_ID])
-  const before = await readFile(repository.path)
   const remove = repository.removeArchivedDocument.bind(repository)
   repository.removeArchivedDocument = async () => { throw Object.assign(new Error('fixture: locked archive'), { code: 'EACCES' }) }
   await assert.rejects(() => purgeDocument({ runtimeRoot, repository, documentId: DOC_ID, pdfName: 'paper.pdf' }), { code: 'EACCES' })
-  assert.deepEqual(await readFile(repository.path), before)
-  assert.equal(await exists(paths.pdf), true)
-  assert.equal(await exists(paths.item), true)
-  assert.equal(await exists(repository.archivePath(DOC_ID)), true)
+  const s1 = JSON.parse(await readFile(repository.path, 'utf8'))
+  assert.ok(s1.purgeTombstones?.[DOC_ID], '冷定位删失败时墓碑保留')
+  assert.ok(s1.documents[DOC_ID], '失败时 state.documents 记录保留供重试')
+  assert.equal(s1.jobs['job-parse'] !== undefined, true, '失败时 jobs 保留')
+  assert.equal(await exists(repository.archivePath(DOC_ID)), true, '冷定位未删')
+  assert.equal(await exists(paths.dir), false, '目录在第 2 阶段已先删（第 3 阶段删冷定位失败）')
+  assert.equal(await exists(join(runtimeRoot, TRASH_LOG_FILE_NAME)), false, '失败时不写成功 trash-log')
   repository.removeArchivedDocument = remove
   await purgeDocument({ runtimeRoot, repository, documentId: DOC_ID, pdfName: 'paper.pdf' })
+  const s2 = await repository.snapshot()
+  assert.equal(s2.purgeTombstones?.[DOC_ID], undefined)
+  assert.equal(s2.documents[DOC_ID], undefined)
   assert.equal(await exists(paths.dir), false)
   assert.equal(await exists(repository.archivePath(DOC_ID)), false)
 })
 
-test('a later cleanup failure restores the cold locator and releases the paper lock', async t => {
+test('最终 state 清理失败：冷定位已删但墓碑与记录保留、锁已释放，重试补完清理', async t => {
   const { runtimeRoot, repository, paths } = await seeded(t)
   await repository.writeArchivedRecord((await repository.snapshot()).documents[DOC_ID])
-  const original = await readFile(repository.archivePath(DOC_ID))
   const update = repository.update.bind(repository)
-  repository.update = async () => { throw new Error('fixture: state write failed') }
+  let calls = 0
+  repository.update = async (...args) => {
+    calls += 1
+    if (calls >= 2) throw new Error('fixture: state write failed')
+    return update(...args)
+  }
   await assert.rejects(() => purgeDocument({ runtimeRoot, repository, documentId: DOC_ID, pdfName: 'paper.pdf' }), /state write failed/)
-  assert.equal(await exists(paths.dir), false, 'already deleted assets are not claimed to be rolled back')
-  assert.deepEqual(await readFile(repository.archivePath(DOC_ID)), original)
+  assert.equal(await exists(paths.dir), false)
+  const sDisk = JSON.parse(await readFile(repository.path, 'utf8'))
+  assert.ok(sDisk.purgeTombstones?.[DOC_ID], '最终 state 更新失败时持久墓碑仍在')
+  assert.ok(sDisk.documents[DOC_ID], 'state 记录仍在供重试')
+  assert.equal(await exists(repository.archivePath(DOC_ID)), false, '第 3 阶段先删了冷定位但墓碑是持久重试定位')
   repository.update = update
   await purgeDocument({ runtimeRoot, repository, documentId: DOC_ID, pdfName: 'paper.pdf' })
+  const s2 = await repository.snapshot()
+  assert.equal(s2.purgeTombstones?.[DOC_ID], undefined)
+  assert.equal(s2.documents[DOC_ID], undefined)
   assert.equal(await exists(repository.archivePath(DOC_ID)), false)
 })
 
@@ -302,7 +317,9 @@ test('cold-only cleanup keeps a durable state locator before removing the archiv
   await repository.update(state => { delete state.documents[DOC_ID] })
   const remove = repository.removeArchivedDocument.bind(repository)
   repository.removeArchivedDocument = async id => {
-    assert.ok((await repository.snapshot()).documents[id], 'interruption cannot orphan the remaining assets')
+    // v3 不再把冷记录复制进热表；持久墓碑本身就是可重试定位（tombstone.pdfName + id）
+    const disk = JSON.parse(await readFile(repository.path, 'utf8'))
+    assert.ok(disk.purgeTombstones?.[id]?.pdfName, 'interruption cannot orphan remaining cleanup without a tombstone')
     return remove(id)
   }
   await purgeDocument({ runtimeRoot, repository, documentId: DOC_ID, pdfName: 'paper.pdf' })
