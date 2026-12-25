@@ -62,20 +62,23 @@ export const REMOVE_OPTIONS = { recursive: true, force: true, maxRetries: 5, ret
 export function tempRoot(t, prefix = 'dsh-paper-') {
   const root = mkdtempSync(join(tmpdir(), prefix))
   t.after(async () => {
-    // 若 catalog 监听挂在该临时目录下且调用方未 dispose：先关闭并等 close，避免 Windows 未关先删挂住测试进程
+    // 若 catalog 监听挂在该临时目录下且调用方未 dispose：调用所属 catalog 的 stopInternal（同步停 token 防事件回调重挂），
+    // 并等 watcher close 事件后再 rm 目录（Windows 下未关先删会挂住 node:test 进程）。
     const registry = globalThis[Symbol.for('dsh-paper.catalogActiveWatcherEntries')]
     if (registry && registry.size > 0) {
       const prefixPath = root + sep
-      for (const entry of [...registry]) {
-        if (typeof entry?.dirPath !== 'string' || (entry.dirPath !== root && !entry.dirPath.startsWith(prefixPath))) continue
-        registry.delete(entry)
-        await new Promise(resolve => {
-          let settled = false
-          const done = () => { if (!settled) { settled = true; resolve() } }
-          const timer = setTimeout(done, 800)
+      const entries = [...registry].filter(e => typeof e?.dirPath === 'string' && (e.dirPath === root || e.dirPath.startsWith(prefixPath)))
+      if (entries.length > 0) {
+        const stops = new Set(entries.map(e => e.catalogStop).filter(fn => typeof fn === 'function'))
+        for (const fn of stops) { try { fn() } catch {} }
+        for (const e of entries) { registry.delete(e); if (!e.closed) { try { e.w.close() } catch {} } }
+        await Promise.all(entries.filter(e => !e.closed).map(e => new Promise(resolve => {
+          let doneFlag = false
+          const done = () => { if (!doneFlag) { doneFlag = true; resolve() } }
+          const timer = setTimeout(done, 500)
           timer.unref?.()
-          try { entry.w.once('close', done); entry.w.close() } catch { clearTimeout(timer); done() }
-        })
+          try { e.w.once('close', () => { clearTimeout(timer); done() }) } catch { clearTimeout(timer); done() }
+        })))
       }
     }
     await rm(root, REMOVE_OPTIONS)
