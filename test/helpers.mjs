@@ -12,7 +12,7 @@ import { mkdtempSync } from 'node:fs'
 import { access, mkdir, rm, stat, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import os, { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 
 import { hashFile } from '../lib/documents.js'
 import { DEFAULT_OUTLINE_BUDGET_BYTES, outlineFileText, outlineInputRevision } from '../lib/outline.js'
@@ -61,7 +61,25 @@ export const REMOVE_OPTIONS = { recursive: true, force: true, maxRetries: 5, ret
  */
 export function tempRoot(t, prefix = 'dsh-paper-') {
   const root = mkdtempSync(join(tmpdir(), prefix))
-  t.after(async () => { await rm(root, REMOVE_OPTIONS) })
+  t.after(async () => {
+    // 若 catalog 监听挂在该临时目录下且调用方未 dispose：先关闭并等 close，避免 Windows 未关先删挂住测试进程
+    const registry = globalThis[Symbol.for('dsh-paper.catalogActiveWatcherEntries')]
+    if (registry && registry.size > 0) {
+      const prefixPath = root + sep
+      for (const entry of [...registry]) {
+        if (typeof entry?.dirPath !== 'string' || (entry.dirPath !== root && !entry.dirPath.startsWith(prefixPath))) continue
+        registry.delete(entry)
+        await new Promise(resolve => {
+          let settled = false
+          const done = () => { if (!settled) { settled = true; resolve() } }
+          const timer = setTimeout(done, 800)
+          timer.unref?.()
+          try { entry.w.once('close', done); entry.w.close() } catch { clearTimeout(timer); done() }
+        })
+      }
+    }
+    await rm(root, REMOVE_OPTIONS)
+  })
   return root
 }
 
