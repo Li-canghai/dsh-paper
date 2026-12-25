@@ -126,7 +126,7 @@ test('the host fetch mode stays injectable and invalid proxies fail before a req
   await assert.rejects(() => invalid.fetch('https://unused.invalid', { method: 'POST' }), /只读查询/)
 })
 
-test('Windows system proxy discovery caches by full URL and explicit environment routes bypass discovery', async t => {
+test('Windows system proxy discovery caches by full URL for 30s and explicit environment routes bypass discovery', async t => {
   const f = await network(t)
   let time = 0, calls = 0
   const env = {}
@@ -150,7 +150,10 @@ test('Windows system proxy discovery caches by full URL and explicit environment
   assert.equal(calls, 1)
   await transport.fetch(f.target + '?second')
   assert.equal(calls, 2)
-  time = 5001
+  time = 29_999
+  await transport.fetch(f.target)
+  assert.equal(calls, 2, 'still cached before the 30s TTL expires')
+  time = 30_000
   await transport.fetch(f.target)
   assert.equal(calls, 3)
   env.HTTP_PROXY = f.proxyUrl
@@ -158,7 +161,7 @@ test('Windows system proxy discovery caches by full URL and explicit environment
   env.NO_PROXY = '*'
   await transport.fetch(f.target)
   assert.equal(calls, 3)
-  assert.equal(f.records.length, 5)
+  assert.equal(f.records.length, 6)
 })
 
 test('disposal interrupts system proxy discovery and waits for helper exit', async () => {
@@ -359,4 +362,211 @@ $rsa.Dispose()`
     env.HTTPS_PROXY = 'https://127.0.0.1:' + tlsProxy.address().port
     await assert.rejects(() => transport.fetch('https://127.0.0.1:' + origin.address().port), error => ['DEPTH_ZERO_SELF_SIGNED_CERT', 'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE'].includes(error.code))
   } finally { await transport.dispose() }
+})
+
+async function withinTest(promise, t, ms = 12000) {
+  let timer
+  try { return await Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`metadata test timed out after ${ms}ms`)), ms) })]) } finally { clearTimeout(timer) }
+}
+
+/** Mock metadata-proxy.ps1 children; stdout is held until the test explicitly responds. */
+function heldProxyChildren() {
+  const children = []; let spawned = 0, killed = 0, closed = 0
+  const spawnImpl = () => {
+    spawned += 1
+    const child = new EventEmitter()
+    child.stdin = new PassThrough(); child.stdout = new PassThrough()
+    child.on('close', () => { closed += 1 })
+    child.kill = () => { killed += 1; queueMicrotask(() => child.emit('close', null, 'SIGTERM')); return true }
+    child.stdin.on('finish', () => {
+      const payload = JSON.parse(child.stdin.read().toString())
+      children.push({ child, payload })
+    })
+    return child
+  }
+  return { children, spawnImpl, spawned: () => spawned, killed: () => killed, closed: () => closed }
+}
+
+function respondProxy(entry, proxy) {
+  entry.child.stdout.write(JSON.stringify({ proxy }))
+  entry.child.stdout.end()
+  entry.child.emit('close', 0, null)
+}
+
+async function waitFor(condition, t, ms = 3000) {
+  const deadline = Date.now() + ms
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error('condition timed out')
+    await withinTest(new Promise(resolve => setImmediate(resolve)), t)
+  }
+}
+
+test('PERF-07a 同 URL 连续 50 次使用系统代理缓存且代理 null（直连）也正确命中', { timeout: 15000 }, async t => {
+  const f = await network(t)
+  const mock = heldProxyChildren()
+  const transport = createMetadataFetch({ platform: 'win32', env: {}, spawnImpl: mock.spawnImpl })
+  t.after(() => transport.dispose())
+  await withinTest((async () => {
+    const first = transport.fetch(f.target)
+    await waitFor(() => mock.children.length === 1, t)
+    respondProxy(mock.children[0], null)
+    assert.equal((await (await first).json()).path, '/metadata')
+    for (let i = 0; i < 49; i++) assert.equal((await (await transport.fetch(f.target)).json()).path, '/metadata')
+    assert.equal(mock.spawned(), 1, 'TTL 内重复的同一 URL 只发现一次')
+    assert.equal(f.records.length, 0, 'null 代理结论被缓存并真实直连，而不是重新 spawn')
+  })(), t, 12000)
+})
+
+test('PERF-07a 50 个不同 URL 各自的第二次请求命中；规范化后的 hash 不参与代理缓存键', { timeout: 25000 }, async t => {
+  const f = await network(t)
+  const mock = heldProxyChildren()
+  const transport = createMetadataFetch({ platform: 'win32', env: {}, spawnImpl: mock.spawnImpl })
+  t.after(() => transport.dispose())
+  await withinTest((async () => {
+    for (let i = 0; i < 50; i++) {
+      const url = f.target + '?paper=' + i + '#fragment-' + i
+      assert.equal((await (await fetchWithDiscovery(transport, mock, url, t, i + 1)).json()).path, '/metadata?paper=' + i)
+    }
+    assert.equal(mock.spawned(), 50)
+    for (let i = 0; i < 50; i++) {
+      const url = f.target + '?paper=' + i + '#different-fragment'
+      assert.equal((await (await transport.fetch(url)).json()).path, '/metadata?paper=' + i)
+    }
+    assert.equal(mock.spawned(), 50, '50 个不同 URL 的第二次调用全部命中，不按 origin 合并')
+  })(), t, 20000)
+})
+
+test('PERF-07a 同 URL 并发 10 个调用者只启动一次 PowerShell，全部拿到结果', { timeout: 10000 }, async t => {
+  const f = await network(t)
+  const mock = heldProxyChildren()
+  const transport = createMetadataFetch({ platform: 'win32', env: {}, spawnImpl: mock.spawnImpl })
+  t.after(() => transport.dispose())
+  await withinTest((async () => {
+    const requests = Array.from({ length: 10 }, () => transport.fetch(f.target))
+    await waitFor(() => mock.children.length === 1, t)
+    assert.equal(mock.spawned(), 1, '并发第2至第10个调用者共享同一 inflight')
+    respondProxy(mock.children[0], null)
+    const responses = await Promise.all(requests)
+    assert.equal(responses.length, 10)
+    for (const response of responses) assert.equal((await response.json()).path, '/metadata')
+    assert.equal(mock.spawned(), 1)
+  })(), t, 8000)
+})
+
+async function fetchWithDiscovery(transport, mock, url, t, expectedSpawn) {
+  const pending = transport.fetch(url)
+  await waitFor(() => mock.children.length === expectedSpawn, t)
+  respondProxy(mock.children[expectedSpawn - 1], null)
+  return pending
+}
+
+test('PERF-07a TTL 30s 到期后重新发现；LRU128 淘汰最久未用键且命中刷新次序', { timeout: 35000 }, async t => {
+  const f = await network(t)
+  const mock = heldProxyChildren()
+  let time = 0
+  const transport = createMetadataFetch({ platform: 'win32', env: {}, now: () => time, spawnImpl: mock.spawnImpl })
+  t.after(() => transport.dispose())
+  await withinTest((async () => {
+    const target = f.target + '?ttl=1'
+    await (await fetchWithDiscovery(transport, mock, target, t, 1)).json()
+    time = 29_999
+    assert.equal((await (await transport.fetch(target)).json()).path, '/metadata?ttl=1')
+    assert.equal(mock.spawned(), 1, '29.999s 仍命中')
+    time = 30_000
+    assert.equal((await (await fetchWithDiscovery(transport, mock, target, t, 2)).json()).path, '/metadata?ttl=1')
+    assert.equal(mock.spawned(), 2, 'TTL 到期后下一次同 URL 重新发现，spawn 恰好 +1')
+    time = 40_000
+    for (let i = 0; i < 128; i++) {
+      assert.equal((await (await fetchWithDiscovery(transport, mock, f.target + '?lru=' + i, t, 3 + i)).json()).path, '/metadata?lru=' + i)
+    }
+    assert.equal(mock.spawned(), 130)
+    assert.equal((await (await transport.fetch(f.target + '?lru=0')).json()).path, '/metadata?lru=0')
+    assert.equal(mock.spawned(), 130, '命中刷新 lru=0 的最近使用次序')
+    assert.equal((await (await fetchWithDiscovery(transport, mock, f.target + '?lru=128', t, 131)).json()).path, '/metadata?lru=128')
+    assert.equal(mock.spawned(), 131, '超过128条逐出最久未用的 lru=1')
+    assert.equal((await (await fetchWithDiscovery(transport, mock, f.target + '?lru=1', t, 132)).json()).path, '/metadata?lru=1')
+    assert.equal(mock.spawned(), 132, '被淘汰键下一次调用重新发现，spawn 恰好 +1')
+    assert.equal((await (await transport.fetch(f.target + '?lru=0')).json()).path, '/metadata?lru=0')
+    assert.equal(mock.spawned(), 132, '刷新过的 lru=0 仍在缓存')
+  })(), t, 30000)
+})
+
+test('PERF-07a 同 URL 两调用者取消一个不杀共享子进程；全部取消才终止并在下一次重试重建', { timeout: 12000 }, async t => {
+  const f = await network(t)
+  const mock = heldProxyChildren()
+  const transport = createMetadataFetch({ platform: 'win32', env: {}, spawnImpl: mock.spawnImpl })
+  t.after(() => transport.dispose())
+  await withinTest((async () => {
+    const a = new AbortController(), b = new AbortController()
+    const first = transport.fetch(f.target, { signal: a.signal })
+    const second = transport.fetch(f.target, { signal: b.signal })
+    await waitFor(() => mock.children.length === 1, t)
+    a.abort()
+    await assert.rejects(first, error => error.name === 'AbortError' || error.code === 'ABORT_ERR')
+    assert.equal(mock.killed(), 0, '另一个调用者仍等待时不杀共享 child')
+    respondProxy(mock.children[0], null)
+    assert.equal((await (await second).json()).path, '/metadata')
+    assert.equal(mock.spawned(), 1)
+    const firstAborted = new AbortController()
+    firstAborted.abort()
+    await assert.rejects(transport.fetch(f.target + '?already-aborted=1', { signal: firstAborted.signal }), error => error.name === 'AbortError' || error.code === 'ABORT_ERR')
+    assert.equal(mock.spawned(), 1, '已 abort 的调用方入口直接拒绝，不新增 inflight/spawn')
+    const c = new AbortController(), d = new AbortController()
+    const cancelUrl = f.target + '?all-cancel=1'
+    const p3 = transport.fetch(cancelUrl, { signal: c.signal })
+    const p4 = transport.fetch(cancelUrl, { signal: d.signal })
+    await waitFor(() => mock.children.length === 2, t)
+    c.abort(); d.abort()
+    await Promise.allSettled([p3, p4])
+    await waitFor(() => mock.killed() === 1, t)
+    assert.equal(mock.spawned(), 2)
+    const retry = transport.fetch(cancelUrl)
+    await waitFor(() => mock.children.length === 3, t)
+    assert.equal(mock.spawned(), 3, '全部取消后 inflight 已移除，下一次重试重新 spawn')
+    respondProxy(mock.children[2], null)
+    assert.equal((await (await retry).json()).path, '/metadata?all-cancel=1')
+  })(), t, 10000)
+})
+
+test('PERF-07a 发现超时杀子进程并可重试；dispose 等待共享子进程 close，之后新请求拒绝且 spawn 新增严格 0', { timeout: 15000 }, async t => {
+  const f = await network(t)
+  const timeoutMock = heldProxyChildren()
+  const timeoutTransport = createMetadataFetch({ platform: 'win32', env: {}, spawnImpl: timeoutMock.spawnImpl })
+  t.after(() => timeoutTransport.dispose())
+  await withinTest((async () => {
+    const timeoutUrl = f.target + '?timeout=1'
+    const started = Date.now()
+    const first = timeoutTransport.fetch(timeoutUrl)
+    await waitFor(() => timeoutMock.children.length === 1, t)
+    await assert.rejects(first, /系统网络设置读取超时/)
+    assert.ok(Date.now() - started >= 4500, '真实等待约5s超时')
+    assert.equal(timeoutMock.killed(), 1)
+    assert.equal(timeoutMock.spawned(), 1)
+    const retry = timeoutTransport.fetch(timeoutUrl)
+    await waitFor(() => timeoutMock.children.length === 2, t)
+    assert.equal(timeoutMock.spawned(), 2, '失败不缓存且 inflight 已移除，重试重新 spawn')
+    respondProxy(timeoutMock.children[1], null)
+    assert.equal((await (await retry).json()).path, '/metadata?timeout=1')
+  })(), t, 12000)
+  const disposeMock = heldProxyChildren()
+  const disposedTransport = createMetadataFetch({ platform: 'win32', env: {}, spawnImpl: disposeMock.spawnImpl })
+  let disposed = false
+  t.after(async () => { if (!disposed) await disposedTransport.dispose() })
+  await withinTest((async () => {
+    const url = f.target + '?dispose=1'
+    const request = disposedTransport.fetch(url)
+    const rejected = assert.rejects(request, error => error.name === 'AbortError' || error.code === 'ABORT_ERR')
+    await waitFor(() => disposeMock.children.length === 1, t)
+    let closedBeforeDisposeReturned = false
+    const disposing = disposedTransport.dispose().then(() => { closedBeforeDisposeReturned = disposeMock.killed() === 1 && disposeMock.closed() === 1; disposed = true })
+    await rejected
+    await disposing
+    assert.equal(closedBeforeDisposeReturned, true)
+    assert.equal(disposeMock.killed(), 1, 'kill called for shared helper')
+    assert.equal(disposeMock.closed(), 1, 'dispose waited until the shared child emitted close')
+    const spawnAtDispose = disposeMock.spawned()
+    await assert.rejects(disposedTransport.fetch(url), /已停止/)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(disposeMock.spawned() - spawnAtDispose, 0, 'dispose 后拒绝新请求且 PowerShell spawn 新增严格为 0')
+  })(), t, 10000)
 })
