@@ -1,8 +1,8 @@
 import { existsSync, lstatSync, realpathSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { openStore, restoreStore } from '../lib/next-store.js'
-import { importLegacy } from '../lib/next-import.js'
+import { initializeStore, openStore, restoreStore } from '../lib/next-store.js'
+import { importLegacyBatched } from '../lib/next-import.js'
 
 // Deliberately no default runtime path, no in-place upgrade and no overwrite option.
 export function manage(args) {
@@ -18,12 +18,9 @@ export function manage(args) {
     if (!isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep)) throw new Error('Target inside source')
   }
   if (action !== 'import' && !existsSync(join(source, 'storage-format'))) throw new Error('Expected existing library')
-  let store, report
+  if (action === 'import') return initializeStore(target, store => importLegacyBatched(source, store))
+  let store
   try {
-    if (action === 'import') {
-      store = openStore(target, { initialize(s) { report = importLegacy(source, s) } })
-      return report
-    }
     if (action === 'restore') {
       store = restoreStore(source, target)
       return { documents: store.list({ includeTrashed: true, limit: 1 }).total, indexed: store.sync() }
@@ -34,5 +31,5 @@ export function manage(args) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  console.log(JSON.stringify(manage(process.argv.slice(2))))
+  console.log(JSON.stringify(await manage(process.argv.slice(2))))
 }

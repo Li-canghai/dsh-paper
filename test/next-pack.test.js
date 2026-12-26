@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import zlib from 'node:zlib'
-import { blobPath, openPack, packPath, publishBlob, writePack } from '../lib/next-pack.js'
+import { blobPath, openPack, packPath, publicationBatch, publishBlob, writePack } from '../lib/next-pack.js'
 
 function fixture() {
   const base = join(import.meta.dirname, '..')
@@ -178,4 +178,23 @@ test('same-size corrupt original is never overwritten or reused', () => {
   assert.throws(() => publishBlob(root, bytes, 'pdf'), /checksum mismatch/)
   assert.equal(fs.readFileSync(target, 'utf8'), 'damaged!')
   assert.deepEqual(fs.readdirSync(dir), [`${id}.pdf`])
+})
+
+packTest('queued pack spills mid-frame sequence without changing byte identity; oversized blob stays synchronous', async () => {
+  const root = fixture(), serial = fixture()
+  const batch = publicationBatch()
+  const rows = [1, 2, 3, 4]
+  const expected = writePack(serial, rows, { frameBytes: 1 })
+  // Leave room for one compressed frame, not the next frame or the directory.
+  const fill = Buffer.alloc(16 * 1024 * 1024 - 15, 7)
+  const id = publishBlob(root, fill, 'pdf', batch)
+  const actual = writePack(root, rows, { frameBytes: 1, pending: batch })
+  assert.deepEqual(actual, expected)
+  assert.deepEqual(fs.readFileSync(packPath(root, actual.id)), fs.readFileSync(packPath(serial, expected.id)))
+  await batch.drain()
+  assert.deepEqual(fs.readFileSync(blobPath(root, id, 'pdf')), fill)
+  const big = Buffer.alloc(16 * 1024 * 1024 + 1, 8)
+  const blob = publishBlob(root, big, 'pdf', batch)
+  assert.equal(fs.statSync(blobPath(root, blob, 'pdf')).size, big.length)
+  await batch.drain()
 })

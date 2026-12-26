@@ -3,8 +3,9 @@ import { createHash } from 'node:crypto'
 import { linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import test from 'node:test'
-import { importLegacy } from '../lib/next-import.js'
-import { openStore } from '../lib/next-store.js'
+import { importLegacy, importLegacyBatched } from '../lib/next-import.js'
+import { initializeStore, openStore, restoreStore } from '../lib/next-store.js'
+import { manage } from '../scripts/storage-next.mjs'
 import { normalizeItem, normalizeLibrary } from '../lib/library.js'
 import { storePathsOf } from '../lib/store-paths.js'
 import { PaperRepository } from '../lib/storage.js'
@@ -205,5 +206,69 @@ test('legacy: drift after preflight is never reported as a successful import', (
     } })
     assert.throws(result, /incomplete.*source changed/)
     assert.throws(() => importLegacy(source, store), /empty/i)
+  } finally { store.close() }
+})
+
+test('batched management import: wait for activation, preserve bytes and replay multiple batches', async () => {
+  const { source } = fixture()
+  const target = join(dirname(source), 'destination')
+  const docs = Array.from({ length: 33 }, (_, i) => paper(source, i))
+  state(source, docs)
+  const before = snapshot(source)
+  const writing = manage(['import', source, target])
+  assert.throws(() => openStore(target), /complete/)
+  assert.equal((await writing).documents, 33)
+  assert.deepEqual(snapshot(source), before)
+  const store = openStore(target)
+  try {
+    assert.equal(store.get(docs[31].id).version, 1)
+    assert.equal(store.get(docs[32].id).version, 2)
+    assert.equal(store.sync(), 0)
+    assert.equal(store.search({ query: 'Original' }).matched, 33)
+  } finally { store.close() }
+  const recovered = restoreStore(target, join(dirname(source), 'recovered'))
+  try {
+    assert.equal(recovered.verify().documents, 33)
+    for (const doc of docs) assert.deepEqual(readFileSync(recovered.get(doc.id).pdfPath), doc.pdf)
+  } finally { recovered.close() }
+})
+
+test('batched import reports only durable batches, rejects changed sources and hides partial targets', async () => {
+  const { source, target } = fixture()
+  const docs = Array.from({ length: 33 }, (_, i) => paper(source, i))
+  state(source, docs)
+  let calls = 0
+  await assert.rejects(initializeStore(target, s => importLegacyBatched(source, {
+    ...s, async addBatch(batch) {
+      if (++calls === 2) throw new Error('device full')
+      await s.addBatch(batch)
+    },
+  })), /32[/]33 acknowledged.*device full/)
+  assert.throws(() => openStore(target), /complete/)
+  const changed = join(dirname(source), 'changed')
+  await assert.rejects(initializeStore(changed, s => importLegacyBatched(source, {
+    ...s, async addBatch(batch) {
+      await s.addBatch(batch)
+      if (batch.length === 1) put(docs[0].paths.reader, { schemaVersion: 1, marks: [] })
+    },
+  })), /source changed/)
+  assert.throws(() => openStore(changed), /complete/)
+})
+
+test('batched import uses measured source bytes before loading the next paper', async () => {
+  const { source, target } = fixture()
+  const docs = [paper(source, 1), paper(source, 2), paper(source, 3)]
+  put(join(docs[1].paths.dir, 'large.jpg'), Buffer.alloc(16 * 1024 * 1024))
+  state(source, docs)
+  const store = openStore(target)
+  const sizes = []
+  try {
+    const report = await importLegacyBatched(source, { ...store, async addBatch(inputs) {
+      sizes.push(inputs.length)
+      await store.addBatch(inputs)
+    } })
+    assert.deepEqual(sizes, [1, 1, 1])
+    assert.equal(report.images, 1)
+    assert.equal(store.verify().documents, 3)
   } finally { store.close() }
 })

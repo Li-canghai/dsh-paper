@@ -1,4 +1,5 @@
 import test from 'node:test'
+import fs from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
@@ -134,15 +135,15 @@ test('batch flush barrier and damaged projection fail closed, user data remain a
   } finally { reopened.close() }
 })
 
-test('maintenance commands refuse overlap and incomplete imports, snapshot and restore into a fresh root', () => {
+test('maintenance commands refuse overlap and incomplete imports, snapshot and restore into a fresh root', async () => {
   const dir = temp(), source = join(dir, 'old'), next = join(dir, 'next'), target = join(dir, 'copy')
   mkdirSync(join(source, 'library'), { recursive: true })
   assert.throws(() => manage(['import', source, join(source, 'child')]), /inside/)
   const broken = join(dir, 'broken')
-  assert.throws(() => manage(['import', source, broken]), /inventory/)
+  await assert.rejects(manage(['import', source, broken]), /inventory/)
   assert.throws(() => openStore(broken), /complete/)
   writeFileSync(join(source, 'state.json'), JSON.stringify({ version: 3, documents: {} }), { flag: 'wx' })
-  assert.equal(manage(['import', source, next]).documents, 0)
+  assert.equal((await manage(['import', source, next])).documents, 0)
   assert.throws(() => manage(['import', source, next]))
   const db = openStore(next)
   try { db.add(paper(1)) } finally { db.close() }
@@ -150,4 +151,72 @@ test('maintenance commands refuse overlap and incomplete imports, snapshot and r
   assert.equal(manage(['snapshot', next]).seq, 1)
   assert.equal(manage(['sync', next]), 1)
   assert.deepEqual(manage(['restore', next, target]), { documents: 1, indexed: 1 })
+})
+
+test('batch waits for every close after a flush failure, publishes no rows and safely retries', async t => {
+  const root = temp(), store = openStore(root)
+  t.after(() => store.close())
+  const open = fs.promises.open
+  let opened = 0, closed = 0, flushed = 0
+  const mock = t.mock.method(fs.promises, 'open', async (...args) => {
+    const handle = await open(...args)
+    const fail = opened++ === 0
+    return {
+      writeFile: data => handle.writeFile(data),
+      async sync() {
+        if (fail) throw new Error('injected flush failure')
+        await handle.sync()
+        flushed++
+      },
+      async close() { await handle.close(); closed++ },
+    }
+  })
+  const inputs = [paper(1), paper(2)]
+  await assert.rejects(store.addBatch(inputs), /injected flush failure/)
+  assert.equal(opened, 5) // two originals, two packs, one shared image
+  assert.equal(closed, opened)
+  assert.equal(flushed, opened - 1)
+  store.assertEmpty()
+  assert.ok(!fs.readdirSync(root, { recursive: true }).some(name => name.endsWith('.tmp')))
+  mock.mock.restore()
+  const rows = await store.addBatch(inputs)
+  assert.equal(rows[0].version, 1)
+  assert.equal(store.verify().documents, 2)
+})
+
+test('batch snapshots buffers, preserves object IDs and refuses a damaged collision', async t => {
+  const a = openStore(temp()), b = openStore(temp())
+  t.after(() => { a.close(); b.close() })
+  const input = paper(3)
+  const writing = a.addBatch([input])
+  input.pdf.fill(0)
+  input.images[0].bytes.fill(0)
+  const [ref] = await writing
+  assert.deepEqual(ref, b.add(paper(3)))
+  assert.deepEqual(readFileSync(a.get(ref.id).pdfPath), paper(3).pdf)
+  assert.deepEqual(a.image(ref.id, 'images/x.png').bytes, paper(3).images[0].bytes)
+  const other = openStore(temp())
+  t.after(() => other.close())
+  const dir = join(other.root, 'blobs', ref.id.slice(0, 2))
+  mkdirSync(dir, { recursive: true })
+  const path = join(dir, ref.id + '.pdf')
+  writeFileSync(path, 'bad', { flag: 'wx' })
+  await assert.rejects(other.addBatch([paper(3)]), /checksum mismatch/)
+  other.assertEmpty()
+  assert.equal(readFileSync(path, 'utf8'), 'bad')
+})
+
+test('independent stores racing to publish shared objects preserve both commits and reject duplicate rows', async t => {
+  const root = temp(), a = openStore(root), b = openStore(root)
+  t.after(() => { a.close(); b.close() })
+  // Same content and image, distinct PDFs: both publishers must converge on one valid pack.
+  const [left, right] = await Promise.all([a.addBatch([paper(1)]), b.addBatch([paper(3)])])
+  assert.equal(left[0].pack, right[0].pack)
+  assert.notEqual(left[0].version, right[0].version)
+  const race = await Promise.allSettled([a.addBatch([paper(5)]), b.addBatch([paper(5)])])
+  assert.equal(race.filter(x => x.status === 'fulfilled').length, 1)
+  assert.match(race.find(x => x.status === 'rejected').reason.message, /UNIQUE/)
+  assert.equal(a.verify().documents, 3)
+  assert.equal(b.search({ query: 'memory' }).matched, 3)
+  assert.ok(!fs.readdirSync(root, { recursive: true }).some(name => name.endsWith('.tmp')))
 })
