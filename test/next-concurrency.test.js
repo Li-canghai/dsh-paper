@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { fork } from 'node:child_process'
 import { mkdirSync, mkdtempSync, realpathSync, lstatSync } from 'node:fs'
 import { join, relative } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { Worker } from 'node:worker_threads'
 import test from 'node:test'
 import { openJournal, restoreJournal } from '../lib/next-journal.js'
@@ -18,13 +19,24 @@ async function writers(root, kind, jobs) {
       const child = kind === 'process' ? fork(entry, [], { execArgv: [], windowsHide: true,
         stdio: ['ignore', 'ignore', 'inherit', 'ipc'] }) : new Worker(entry, { execArgv: [] })
       const send = msg => kind === 'process' ? child.send(msg) : child.postMessage(msg)
+      let killed = false
       const exited = new Promise((resolve, reject) => {
         child.once('error', reject)
-        child.once('exit', (code, signal) => signal ? reject(new Error(String(signal))) : resolve(code))
+        child.once('exit', (code, signal) => {
+          if (job.external && killed && signal === 'SIGKILL') resolve(signal)
+          else if (signal) reject(new Error(String(signal)))
+          else resolve(code)
+        })
       })
       children.push({ child, exited, send })
       return new Promise((resolve, reject) => {
-        child.once('message', resolve)
+        child.once('message', pid => {
+          if (kind === 'process' && pid !== child.pid) return reject(new Error('writer pid mismatch'))
+          if (job.external) child.once('message', checkpoint => {
+            if (checkpoint?.pid === child.pid && checkpoint.boundary === job.mode) killed = child.kill('SIGKILL')
+          })
+          resolve(pid)
+        })
         exited.then(() => reject(new Error('writer quit before ready')), reject)
         send({ root, ...job })
       })
@@ -46,7 +58,13 @@ async function writers(root, kind, jobs) {
   }
 }
 
-export async function exercise(kind) {
+// Read the actual committed positions before openJournal can replay a pending event.
+function position(root, file, table) {
+  const db = new DatabaseSync(join(root, file), { readOnly: true })
+  try { return db.prepare(`SELECT seq FROM ${table} WHERE id=1`).get().seq } finally { db.close() }
+}
+
+export async function exercise(kind, external = false) {
   const tmp = join(import.meta.dirname, '..', '.tmp')
   mkdirSync(tmp, { recursive: true })
   assert(lstatSync(tmp).isDirectory() && !relative(tmp, realpathSync.native(tmp)))
@@ -68,8 +86,12 @@ export async function exercise(kind) {
   }
   check(root)
   for (const [mode, code] of [['before-log',71],['after-log',72],['after-main',73]]) {
-    assert.deepEqual(await writers(root, kind, [{ mode, name: mode, count: 1 }]), [code])
+    const result = await writers(root, kind, [{ mode, name: mode, count: 1, external }])
+    assert.deepEqual(result, [external ? 'SIGKILL' : code])
+    const main = expected.length + (mode === 'after-main' ? 1 : 0)
     if (mode !== 'before-log') expected.push(`${mode}:0`)
+    assert.equal(position(root, 'main.sqlite', 'journal_cursor_v1'), main)
+    assert.equal(position(root, 'recovery.sqlite', 'journal_v1'), expected.length)
     check(root)
   }
   const copy = join(dir, 'recovered')
@@ -78,4 +100,5 @@ export async function exercise(kind) {
 }
 
 test('independent Node processes serialize writes and recover at three exit boundaries', { skip: !!process.versions.electron }, () => exercise('process'))
+test('parent kills independent writers at three verified commit boundaries', { skip: !!process.versions.electron }, () => exercise('process', true))
 test('worker connections serialize writes and recover at three exit boundaries', () => exercise('thread'))
