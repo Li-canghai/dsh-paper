@@ -3,38 +3,18 @@ import fs from 'node:fs'
 import { join, relative } from 'node:path'
 import { apply } from '../lib/index.js'
 import { openStore } from '../lib/next-store.js'
-
-function sample() {
-  const stream = [
-    'BT /F1 22 Tf 65 715 Td (Orchard Observations) Tj',
-    '/F1 13 Tf 0 -45 Td (Three observers counted apricots in a small orchard.) Tj',
-    '0 -22 Td (The morning survey recorded seventeen trees.) Tj',
-    '0 -22 Td (The afternoon survey confirmed the same total.) Tj ET',
-  ].join('\n') + '\n'
-  const objects = [
-    '<< /Type /Catalog /Pages 2 0 R >>',
-    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
-    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
-    `<< /Length ${stream.length} >>\nstream\n${stream}endstream`,
-  ]
-  let text = '%PDF-1.4\n', xref = 'xref\n0 6\n0000000000 65535 f \n'
-  objects.forEach((obj, i) => {
-    xref += `${String(text.length).padStart(10, '0')} 00000 n \n`
-    text += `${i + 1} 0 obj\n${obj}\nendobj\n`
-  })
-  return Buffer.from(`${text}${xref}trailer\n<< /Root 1 0 R /Size 6 >>\nstartxref\n${text.length}\n%%EOF\n`)
-}
+import { orchardPdf } from './next-orchard.mjs'
 
 const report = { stage: 'setup', jobs: 0 }
-async function run() {
+async function run(multiple) {
   const tmp = join(import.meta.dirname, '..', '.tmp')
   fs.mkdirSync(tmp, { recursive: true })
   if (!fs.lstatSync(tmp).isDirectory() || relative(tmp, fs.realpathSync.native(tmp))) throw new Error()
   const dir = fs.mkdtempSync(join(tmp, 'next-live-'))
   process.env.TEMP = process.env.TMP = process.env.TMPDIR = dir
   const source = join(dir, 'orchard.pdf'), storageNextDir = join(dir, 'store')
-  fs.writeFileSync(source, sample(), { flag: 'wx' })
+  fs.writeFileSync(source, orchardPdf(multiple), { flag: 'wx' })
+  report.batch = relative(tmp, dir)
   const tools = new Map(), owner = 'synthetic'
   let close, job
   await apply({
@@ -81,10 +61,10 @@ async function run() {
   } finally { store.close() }
 }
 
-if (process.argv.length === 3 && process.argv[2] === '--submit-one') {
-  try { await run() } catch { process.exitCode = 1 }
+if (process.argv.length === 3 && ['--submit-one', '--submit-mixed'].includes(process.argv[2])) {
+  try { await run(process.argv[2] === '--submit-mixed') } catch { process.exitCode = 1 }
   console.log(JSON.stringify(report))
 } else {
-  console.log('Offline only. --submit-one sends one synthetic page to MinerU and may consume quota.')
-  if (!sample().includes('apricots')) process.exitCode = 1
+  console.log('Offline only. --submit-one or --submit-mixed sends one synthetic document and may consume quota.')
+  for (const mixed of [false, true]) if (!orchardPdf(mixed).includes('apricots')) process.exitCode = 1
 }

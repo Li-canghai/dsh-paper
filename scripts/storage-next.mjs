@@ -3,15 +3,17 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { initializeStore, openStore, restoreStore } from '../lib/next-store.js'
 import { importLegacyBatched } from '../lib/next-import.js'
+import { capacity } from './next-capacity.mjs'
 
 // Deliberately no default runtime path, no in-place upgrade and no overwrite option.
 export function manage(args) {
   const [action, source, target] = args
   const create = action === 'import' || action === 'restore'
-  if (!['import','restore','verify','snapshot','sync'].includes(action) || args.length !== (create ? 3 : 2) ||
+  if (!['import','restore','verify','snapshot','sync','capacity'].includes(action) || args.length !== (create ? 3 : 2) ||
       !source || !isAbsolute(source) || !lstatSync(source).isDirectory() || relative(source, realpathSync.native(source))) {
-    throw new Error('Usage: storage-next.mjs import|restore ABS_SOURCE ABS_NEW_TARGET, or verify|snapshot|sync ABS_LIBRARY')
+    throw new Error('Usage: storage-next.mjs import|restore ABS_SOURCE ABS_NEW_TARGET, or verify|snapshot|sync|capacity ABS_LIBRARY')
   }
+  if (action === 'capacity') return capacity(source)
   if (create) {
     if (!target || !isAbsolute(target) || existsSync(target)) throw new Error('Expected absent absolute target')
     const rel = relative(resolve(source), resolve(target))
