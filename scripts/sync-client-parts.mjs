@@ -25,6 +25,7 @@ const PARTS = [
   '05-paper-surface.js',
   // 文库分页：`libraryPageUrl` / `createLibraryPageLoader` 与 `LibraryView` 同一个闭包。
   '06-library.js',
+  '07-next-view.js',
 ]
 
 const BEGIN = '    // BEGIN CLIENT PARTS'

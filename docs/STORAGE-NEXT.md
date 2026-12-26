@@ -1,6 +1,6 @@
 # Storage Next：万篇本地存储可行性报告
 
-分支 `storage-next`，基线 `79065a2`。这是可选的真实存储后端与独立工具模式（默认三个，宿主解析另需显式开启，见第 9 节），不是默认库的透明升级。结论：检索、条目更新和恢复值得保留；首次导入、旧库覆盖和桌面接线尚不满足替换条件。没有部署、改动实际库或推送。
+分支 `storage-next`，基线 `79065a2`。这是可选的真实存储后端与独立工具模式（默认三个，宿主解析另需显式开启，见第 9 节；真实云端验证与可选只读界面见第 10 节），不是默认库的透明升级。结论：检索、条目更新和恢复值得保留；首次导入、旧库覆盖和桌面接线尚不满足替换条件。没有部署、改动实际库或推送。
 
 ## 1. 最终架构与操作语义
 
@@ -246,3 +246,29 @@ Windows Node 26.13.1 / SQLite 3.54.1，逐文件 `node --test --test-isolation=n
 `next-analysis` 11、`concurrency-gate` 6、`next-workflow` 6、`next-tools` 4、`next-journal` 6、`next-store` 9、`next-reader` 6、`next-import` 7、`next-search` 6、`next-pack` 10、`next-image` 6、`read-tool` 16、`translate-queue` 16、`translate-queue-settled` 3、`translate-table` 10、`job-facade` 6、`next-parse-exit` 1。
 
 `next-analysis` 含真实 Cordis 原生工具注册、执行、参数和输出模式校验；jobs 服务、SDK 进程和 HTTP 响应由离线替身提供。另测旧物化入口的 ZIP 回读及多结构拒绝。当前运行宿主 0.4.0-alpha.1 的工具与 jobs 接口只读核对，不等于在运行实例中装载验证。`next-parse-exit` 受限时 spawnSync EPERM，获授权后单独运行：子进程持久登记 running 后以 37 退出，父进程只读核实 PID 和初态，查询中断一次，再允许显式登记。未跑含递归清理的旧集成套件、真实 SDK、模型、实际桌面 UI、万篇或物理掉电验收；没有部署、迁移、合并或推送。
+
+## 10. 真实 MinerU 单页验收与按需阅读界面（基线 4fd4da4）
+
+### 云端验证，2026-12-26
+
+使用 Windows、独立 Node 26.13.1、uvx 0.13.6 和已缓存的 mineru-open-sdk 0.2.5。`node scripts/next-cloud-smoke.mjs` 默认离线；**只有明确授权时**加 `--submit-one`，每次运行都会新建隔离批次并向真实服务提交一页固定合成英文 PDF，可能消耗额度或计费。不能传入其他 PDF；通过插件内部的已配置桥接调用 SDK，不打印提供方响应、链接或凭据。失败或不确定时不要自动重试。脚本不进入自动测试。
+
+- 一次应用层作业，`Paper_analysis` 等待到后台结算耗时 9,562 ms（不含后续检索和重开）。真实 SDK、云端解析、返回 ZIP、正文包和检索；注册上下文和 jobs 是脚本内适配，不是实际桌面作业服务。状态 `completed` / `ready`，1 篇、4 块。`Paper_read` 分别命中 apricots 与 seventeen，关闭后重新打开，任务和论文版本相同，`verify()` 通过。不是崩溃测试、计费核对或吞吐量基准。
+- 在同一隔离批次离线重开已解析论文，使用下述 GET 处理器和客户端导航控制器，两个词分别命中，按块号跳转后首块包含对应词，返回仍保留原检索，未重提。单开阅读、同时开解析和阅读都验证。未使用用户论文；没有从这一页外推图表、公式、扫描件或长文的云端质量。
+
+### 只读界面与兼容边界
+
+`await apply(ctx, { storageNextDir: ABS_NEW_LIBRARY, storageNextReader: true })` 启用。可与 `storageNextAnalysis: true` 组合；两项开关各自都要求独立目录。只指定目录仍不注册 HTTP 路由。无需改包格式。未部署，未改变生产库选择。
+
+- 独立模式仅挂载 `/api/dsh-paper` 下五条精确 GET 路由，复用同源校验。文献库页签首次 `/library` 以 `nextPage` 进入只读视图，不套用旧库收藏筛选或队列轮询。`/next-list` 每页 32 篇或 32 个原文检索命中块，排除回收站，不含本机路径。检索复用原全文索引，首次查询可能同步索引。列表刷新保留页码，越界最多补取一次有效末页。
+- `/next-window` 使用一次 `withReader` 快照，首次包含可见标题；按持久块号定位，失效返回 416，不按页内序号猜。前后滚动每次补最多 24 块，控制器至多保留 3 页（72 块），不支持无限 DOM 追加。服务端单次上限 48 块，按块数而非字节限流。原文、同块译文、划线及讨论同窗返回，过期译文隐藏；失锚笔记仍在库内，需用 `Paper_read` 的 notes 查全。
+- `/next-version` 在窗口聚焦和文档可见时每 10 秒探测当前论文版本。变更提示主动刷新；续读及图片使用期望版本，禁止把不同版本拼到一起。删除/移入回收站后可刷新返回；迟到结果不覆盖新选择。`/next-image` 按目录查找，校验资源后只发 JPEG、PNG 或 WebP，浏览器按需加载。表格以文本形式展示。
+- 接入范围限主栏文献库只读浏览。未接旧库右栏、设置、原页渲染、写批注、会话注入、完整筛选和翻译队列，不能作为默认替换。旧布局短文可能仍需解码合并尾载荷；长文目录仍按全篇块数展开；旧批注按篇保存为 JSON 数组，SQLite 在库内筛选，但仍需扫描该篇批注，并非按块索引。
+
+### 字节对照与回归
+
+`test/next-view.test.js` 相同 V5 合成文档，1,024 段，另有标题和一个合成图片块。用 `fs.readSync` 成功返回的字节数累计（可重复读，不是磁盘物理 I/O）。正文包 369,573 B；列表与版本查询不读正文包；首窗 24 块连目录、译文与局部批注读 24,894 B，JSON 为 26,928 B。相同输入下，旧图像查找所用 `readSource` 读 724,019 B，新目录读图路径观测到 4,919 B。图片本体仍需独立读取和校验；这不是容量压缩率、真实图片总流量或 GUI 提速比例。
+
+逐文件 `node --test --test-isolation=none --test-reporter=spec test/<名称>.test.js`：17 文件共 267 通过，0 失败、0 跳过。`next-analysis` 11、`next-reader` 6、`next-store` 9、`next-workflow` 6、`next-tools` 4、`next-import` 7、`next-search` 6、`next-pack` 10、`next-image` 6、`route-registry` 3、`library-paging-ui` 3、`next-view` 7、`library-view` 105、`state-channel` 12、`client-css` 47、`library-pagination` 9、`read-tool` 16。三个镜像 `--check` 与生成客户端语法通过。
+
+新增测试走真实数据库和 Fetch Request/Response，宿主连接注册使用测试适配；覆盖跨连接修改、检索与重解析后的非连续块号、双向页裁剪、临时探测失败、删除末页、迟到结果及旧版本冲突。只读核对运行宿主 `connection.fetch` 和 `conversation.view`，完成静态界面审阅。未在当前桌面实例部署或验证滚动像素、键盘焦点、图片解码、明暗主题、屏幕阅读器、GUI 首屏延迟。未重跑完整旧套件、进程故障或万篇测试。
