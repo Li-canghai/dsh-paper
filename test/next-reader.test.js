@@ -3,8 +3,9 @@ import fs from 'node:fs'
 import { join, relative } from 'node:path'
 import test from 'node:test'
 import { openStore, restoreStore } from '../lib/next-store.js'
-import { openPack } from '../lib/next-pack.js'
-import { longPaper, markLegacy, measureReader, withTools } from '../scripts/bench-reader.mjs'
+import { openPack, writePack } from '../lib/next-pack.js'
+import { readerSource, readSource } from '../lib/next-document.js'
+import { layoutSample, longPaper, markLegacy, measureReader, withTools } from '../scripts/bench-reader.mjs'
 
 function fresh() {
   const tmp = join(import.meta.dirname, '..', '.tmp')
@@ -96,4 +97,82 @@ test('exact text reuse preserves Markdown, unmarked rows, extras and repeated sa
     })
     assert.equal(store.verify().documents, 3)
   } finally { store.close() }
+})
+
+test('absent Markdown: shared translation spans shrink without giving up short reads', async () => {
+  const paper = layoutSample('missing')
+  const compare = new Map()
+  const old = await measureReader(512, 2, compare, paper)
+  const now = await measureReader(512, 3, compare, paper)
+  assert(now.bytes < old.bytes * 0.8, `${now.bytes} vs ${old.bytes}`)
+  for (const n of Object.values(now.reads)) assert(n > 0 && n < now.bytes / 4)
+})
+
+test('near matches: source, translation and unmarked extras survive edits, recovery and legacy writes', async () => {
+  const paper = longPaper(96)
+  const quote = 'A😀B\r\n'.repeat(65) + '尾部'
+  paper.content[1].text = 'prefix' + quote + '原文'
+  paper.content.splice(1, 0, { type: 'footer', text: 'skip' })
+  paper.markdown = paper.markdown.replaceAll('Retrieval', 'Retrieved')
+  const translations = paper.translation.blocks
+  translations[0].zh = '不重复' + quote + '翻译'
+  translations[1].zh += '\n后缀'
+  translations.push({ id: 'orphan', zh: quote }, { id: 'p1-p1', zh: '原文' })
+  const original = structuredClone({ content: paper.content, translation: paper.translation, markdown: paper.markdown })
+  for (const version of [2, 3]) {
+    const root = fresh()
+    if (version === 2) markLegacy(root, 2)
+    let store = openStore(root), ref
+    try {
+      ref = (await store.addBatch([paper]))[0]
+      const pack = openPack(root, ref.pack)
+      try { assert.equal(pack.read(ref.count).layoutVersion, version - 1) } finally { pack.close() }
+      store.snapshot()
+    } finally { store.close() }
+    assert.equal(fs.readFileSync(join(root, 'storage-format'), 'utf8'), `dsh-paper-next/${version}`)
+    store = restoreStore(root, join(fresh(), 'copy'))
+    try {
+      const full = store.read(ref.id)
+      for (const [key, value] of Object.entries(original)) {
+        assert.deepEqual(full[key], value)
+        assert.deepEqual(paper[key], value)
+      }
+      store.withReader(ref.id, reader => {
+        const selected = reader.blocks.slice(1, 3)
+        assert.equal(selected[1].sourceText, paper.content[3].text)
+        assert.deepEqual(reader.translation(selected).blocks, [translations[0], translations[1], translations.at(-1)])
+      })
+      store.edit(ref.id, ref.version, { translations: [{ id: 'p2-p1', status: 'failed' }] })
+      assert.deepEqual(store.read(ref.id).translation.blocks[1], translations[1])
+    } finally { store.close() }
+  }
+})
+
+test('layered references reject out-of-range spans, wrong sources and invalid reader offsets', () => {
+  const root = fresh(), store = openStore(root)
+  let ref
+  try { ref = store.add(longPaper(64)) } finally { store.close() }
+  const pack = openPack(root, ref.pack)
+  let rows
+  try { rows = Array.from({ length: pack.length }, (_, i) => pack.read(i)) } finally { pack.close() }
+  const first = ref.count + 1, translations = first + rows[ref.count].raw
+  assert.equal(rows[translations].length, 3)
+  function invalid(change, reason) {
+    const copy = structuredClone(rows)
+    change(copy)
+    const id = writePack(root, copy).id
+    assert.throws(() => readSource(root, { ...ref, pack: id }), reason)
+    const input = openPack(root, id)
+    try {
+      assert.throws(() => {
+        const view = readerSource(input, ref.count)
+        view.baseline(new Set(['p1-p1']))
+      }, reason)
+    } finally { input.close() }
+  }
+  invalid(r => { r[translations][2][1] = 100000 }, /Invalid shared text range/)
+  invalid(r => { r[translations][1] = 2 }, /Invalid translation reference/)
+  invalid(r => { r[translations][0].id = 'unknown' }, /translation mismatch/)
+  invalid(r => { r[ref.count].layout[1][4] = -1 }, /Invalid reader header/)
+  invalid(r => { r[first + 1][2] = [-1, 120, '', ''] }, /Invalid shared text range/)
 })

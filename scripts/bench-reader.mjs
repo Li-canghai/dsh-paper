@@ -37,21 +37,54 @@ export async function withTools(root, visit) {
   finally { for (const close of dispose.reverse()) close() }
 }
 
-export function markLegacy(root) {
+export function markLegacy(root, version = 1) {
+  assert([1, 2].includes(version))
   openJournal(join(root, 'db'), schema).close()
-  fs.writeFileSync(join(root, 'storage-format'), 'dsh-paper-next/1', { flag: 'wx' })
+  fs.writeFileSync(join(root, 'storage-format'), `dsh-paper-next/${version}`, { flag: 'wx' })
 }
 
-export async function measureReader(count = 1024, legacy = false, compare = new Map()) {
+export function layoutSample(name, count = 512) {
+  const paper = longPaper(count)
+  if (name.startsWith('missing')) paper.markdown = ''
+  if (name === 'weak') paper.markdown = paper.markdown.replaceAll('Retrieval', 'Retrieved')
+  if (name === 'weak' || name === 'missing-repeated') {
+    paper.translation.blocks.forEach((b, i) => { b.zh = '译文'.repeat(150) + i })
+  } else if (name === 'missing-independent') {
+    paper.translation.blocks.forEach((b, i) => {
+      b.zh = Array.from({ length: 5 }, (_, j) => createHash('sha256').update(`zh${i}..${j}`).digest('hex')).join(' ')
+    })
+  } else if (name === 'missing-none') paper.translation = {}
+  else if (!['normal', 'missing'].includes(name)) throw new Error('Unknown fixture')
+  return paper
+}
+
+export async function compareLayouts(count = 512) {
+  const results = {}
+  for (const name of ['normal', 'missing', 'missing-independent', 'missing-repeated', 'missing-none', 'weak']) {
+    const compare = new Map(), paper = layoutSample(name, count)
+    results[name] = {}
+    for (const version of [1, 2, 3]) {
+      results[name][version] = await measureReader(count, version, compare, paper)
+    }
+  }
+  return results
+}
+
+export async function measureReader(count = 1024, version = 3, compare = new Map(), input) {
   assert(Number.isSafeInteger(count) && count >= 64 && count <= 4096)
   const tmp = join(import.meta.dirname, '..', '.tmp')
   fs.mkdirSync(tmp, { recursive: true })
   assert(fs.lstatSync(tmp).isDirectory() && !relative(tmp, fs.realpathSync.native(tmp)))
   const root = fs.mkdtempSync(join(tmp, 'reader-'))
-  if (legacy) markLegacy(root)
+  if (version !== 3) markLegacy(root, version)
   const store = openStore(root)
   let ref
-  try { ref = store.add(longPaper(count)) } finally { store.close() }
+  try {
+    const paper = input ?? longPaper(count)
+    ref = store.add(paper)
+    const full = store.read(ref.id)
+    for (const key of ['content', 'markdown', 'translation']) assert.deepEqual(full[key], paper[key])
+  } finally { store.close() }
   const bytes = fs.statSync(packPath(root, ref.pack)).size
   const reads = {}, milliseconds = {}
   await withTools(root, async call => {
@@ -82,9 +115,11 @@ export async function measureReader(count = 1024, legacy = false, compare = new 
 
 export async function compareReader(count = 1024) {
   const compare = new Map()
-  return { legacy: await measureReader(count, true, compare), layered: await measureReader(count, false, compare) }
+  return { legacy: await measureReader(count, 1, compare), layered: await measureReader(count, 3, compare) }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  console.log(JSON.stringify(await compareReader(Number(process.argv[2] ?? 1024))))
+  const layouts = process.argv[2] === '--layouts'
+  console.log(JSON.stringify(layouts ? await compareLayouts(Number(process.argv[3] ?? 512))
+    : await compareReader(Number(process.argv[2] ?? 1024))))
 }
