@@ -198,3 +198,21 @@ packTest('queued pack spills mid-frame sequence without changing byte identity; 
   assert.equal(fs.statSync(blobPath(root, blob, 'pdf')).size, big.length)
   await batch.drain()
 })
+
+test('verified cross-batch figure reuse never stages or trusts a damaged target', async t => {
+  const root = fixture(), bytes = Buffer.from('asset')
+  const id = publishBlob(root, bytes, 'png')
+  const target = blobPath(root, id, 'png')
+  const open = fs.openSync
+  t.mock.method(fs, 'openSync', (path, flags, ...args) => {
+    assert.notEqual(flags, 'wx')
+    return open(path, flags, ...args)
+  })
+  t.mock.method(fs.promises, 'open', () => assert.fail('unexpected staging'))
+  const batch = publicationBatch()
+  assert.equal(publishBlob(root, bytes, 'png', batch), id)
+  await batch.drain()
+  fs.writeFileSync(target, 'ERROR')
+  assert.throws(() => publishBlob(root, bytes, 'png', publicationBatch()), /checksum mismatch/)
+  assert.equal(fs.readFileSync(target, 'utf8'), 'ERROR')
+})
