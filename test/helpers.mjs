@@ -12,7 +12,7 @@ import { mkdtempSync } from 'node:fs'
 import { access, mkdir, rm, stat, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import os, { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 
 import { hashFile } from '../lib/documents.js'
 import { DEFAULT_OUTLINE_BUDGET_BYTES, outlineFileText, outlineInputRevision } from '../lib/outline.js'
@@ -61,7 +61,28 @@ export const REMOVE_OPTIONS = { recursive: true, force: true, maxRetries: 5, ret
  */
 export function tempRoot(t, prefix = 'dsh-paper-') {
   const root = mkdtempSync(join(tmpdir(), prefix))
-  t.after(async () => { await rm(root, REMOVE_OPTIONS) })
+  t.after(async () => {
+    // 若 catalog 监听挂在该临时目录下且调用方未 dispose：调用所属 catalog 的 stopInternal（同步停 token 防事件回调重挂），
+    // 并等 watcher close 事件后再 rm 目录（Windows 下未关先删会挂住 node:test 进程）。
+    const registry = globalThis[Symbol.for('dsh-paper.catalogActiveWatcherEntries')]
+    if (registry && registry.size > 0) {
+      const prefixPath = root + sep
+      const entries = [...registry].filter(e => typeof e?.dirPath === 'string' && (e.dirPath === root || e.dirPath.startsWith(prefixPath)))
+      if (entries.length > 0) {
+        const stops = new Set(entries.map(e => e.catalogStop).filter(fn => typeof fn === 'function'))
+        for (const fn of stops) { try { fn() } catch {} }
+        for (const e of entries) { registry.delete(e); if (!e.closed) { try { e.w.close() } catch {} } }
+        await Promise.all(entries.filter(e => !e.closed).map(e => new Promise(resolve => {
+          let doneFlag = false
+          const done = () => { if (!doneFlag) { doneFlag = true; resolve() } }
+          const timer = setTimeout(done, 500)
+          timer.unref?.()
+          try { e.w.once('close', () => { clearTimeout(timer); done() }) } catch { clearTimeout(timer); done() }
+        })))
+      }
+    }
+    await rm(root, REMOVE_OPTIONS)
+  })
   return root
 }
 
@@ -310,7 +331,7 @@ export async function seedStoredDocument(root, {
   return { pdf, documentId, assetsDir, markdownPath, contentPath, statePath }
 }
 
-export function loadClient(react = createReactStub(), primitives = createPrimitivesStub(), windowExtras = {}, modules = {}) {
+export function loadClient(react = createReactStub(), primitives = createPrimitivesStub(), windowExtras = {}, modules = {}, documentExtras = {}) {
   let definition
   // `windowExtras` adds browser capabilities the suite needs to drive (selection, for the
   // reader's highlight capture). They land on the injected window — the bundle closes over
@@ -319,6 +340,7 @@ export function loadClient(react = createReactStub(), primitives = createPrimiti
   const fakeDocument = {
     createElement: () => ({ dataset: {}, style: {}, textContent: '', remove() {} }),
     head: { appendChild() {} },
+    ...documentExtras,
   }
   new Function('window', 'document', readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8'))(fakeWindow, fakeDocument)
   // The names the bundle actually asked for, in order: a spec that must prove the
@@ -332,7 +354,7 @@ export function loadClient(react = createReactStub(), primitives = createPrimiti
     if (name === '@deepseek-ai/dsh-client-ui-model-selection/client') return modelSelectionFixture
     throw new Error(`unexpected client dependency: ${name}`)
   })
-  return { client, required }
+  return { client, required, document: fakeDocument }
 }
 
 /** The platform module the client half takes MarkdownText from (it is a shell seed-table key). */
@@ -742,6 +764,15 @@ export function canSpawnChildProcess() {
 }
 
 /** 子进程跑不了时统一的跳过理由（`t.skip` 与 `{ skip }` 两种写法共用）。 */
+/** 给异步断言包一层硬超时（定时器 unref，finally 清理），防止永久挂住 runner。 */
+export function withTimeout(promise, ms = 3000, label = 'operation') {
+  let timer
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(label + ' timed out after ' + ms + 'ms')), ms)
+    timer.unref?.()
+  })
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
+}
 export const NO_SUBPROCESS = '本机沙箱禁止子进程（spawn EPERM），这条用例要真起进程'
 
 // Only use with the picker spawn double. Production dialogs remain Windows-only.

@@ -68,3 +68,39 @@ test('每个平台至少给得出一个安装方式，界面才有按钮可画',
   // win32 有两个：winget 与 pip —— 企业机上 winget 常常被策略挡住。
   assert.deepEqual(installerIdsOf('win32').map(entry => entry.id), ['uv', 'uv-pip'])
 })
+
+test('CR-13 POST /install-dependency 走统一 bodyOf 与 adminWriteRoutes：415/413/400 拒绝，合法 body.id 原样传给 installDependency', { timeout: 20000 }, async t => {
+  const { apply, API_BASE } = await import('../lib/index.js')
+  const routes = new Map()
+  const disposers = []
+  const seenIds = []
+  const { tempRoot } = await import('./helpers.mjs')
+  const dir = tempRoot(t, 'dsh-paper-cr13-')
+  apply({
+    logger: { info() {}, warn() {}, error() {} },
+    get: () => undefined, on: () => () => {},
+    effect: setup => disposers.push(setup()),
+    inject(names, cb) {
+      if (names.includes('connection')) cb({ connection: { fetch: { register(route) { routes.set(route.path, route) } } } })
+      if (names.includes('tools')) cb({ tools: { register() { return () => {} } } })
+    },
+  }, {
+    runtimeDir: dir,
+    installDependency: async ({ id }) => { seenIds.push(id); return { ok: true, id, command: 'winget install', output: '', reason: '' } },
+    probeRenderer: async () => ({ available: true }),
+  })
+  t.after(async () => { for (const stop of disposers.reverse()) { try { await stop?.() } catch {} } })
+  const postRaw = async (body, headers = {}) => {
+    const res = await routes.get(API_BASE + '/install-dependency').fetch(new Request('http://127.0.0.1' + API_BASE + '/install-dependency', { method: 'POST', headers, body }))
+    return { status: res.status, body: await res.json() }
+  }
+  assert.equal((await postRaw('{"id":"uv"}', {})).status, 415, '无 Content-Type 回 415')
+  assert.equal((await postRaw('x'.repeat(2 * 1024 * 1024), { 'Content-Type': 'application/json' })).status, 413, '2MiB 回 413')
+  assert.equal((await postRaw('{bad', { 'Content-Type': 'application/json' })).status, 400, '坏 JSON 回 400')
+  assert.equal((await postRaw('[1]', { 'Content-Type': 'application/json' })).status, 400, '非对象 JSON 回 400')
+  const ok = await postRaw('{"id":"uv"}', { 'Content-Type': 'application/json' })
+  assert.equal(ok.status, 200)
+  assert.equal(ok.body.ok, true)
+  assert.equal(ok.body.status.available, true)
+  assert.deepEqual(seenIds, ['uv'], 'installDependency 收到 body.id="uv" 而非空串')
+})

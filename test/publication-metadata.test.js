@@ -27,7 +27,7 @@ for (const cold of [false, true]) {
     const other = await publishedRuntimeDocument(f.root, f.repository, { pdfName: 'Other.pdf', pdfBytes: '%PDF-1.7 another paper' })
     await f.repository.writeArchivedDocument((await f.repository.snapshot()).documents[other.documentId])
     if (cold) {
-      await f.repository.updateDocument(f.raw.id, record => { record.hidden = true })
+      await f.repository.withDocumentWrite(f.raw.id, () => f.repository.updateDocument(f.raw.id, record => { record.hidden = true }))
       await f.repository.compact({ hiddenLimit: 0 })
     }
     const peer = new PaperRepository(f.repository.root)
