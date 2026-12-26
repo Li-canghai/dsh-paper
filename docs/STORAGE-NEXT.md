@@ -1,6 +1,6 @@
 # Storage Next：万篇本地存储可行性报告
 
-分支 `storage-next`，基线 `79065a2`。这是可选的真实存储后端与三个工具的独立工作模式，不是默认库的透明升级。结论：检索、条目更新和恢复值得保留；首次导入、旧库覆盖和桌面接线尚不满足替换条件。没有部署、改动实际库或推送。
+分支 `storage-next`，基线 `79065a2`。这是可选的真实存储后端与独立工具模式（默认三个，宿主解析另需显式开启，见第 9 节），不是默认库的透明升级。结论：检索、条目更新和恢复值得保留；首次导入、旧库覆盖和桌面接线尚不满足替换条件。没有部署、改动实际库或推送。
 
 ## 1. 最终架构与操作语义
 
@@ -38,7 +38,7 @@ node scripts/storage-next.mjs restore ABS_NEW_LIBRARY ABS_FRESH_RECOVERED
 
 命令行导入预检后按来源体积和篇数分批提交（见第 5 节），验证和建索引成功才写激活标记。中断后不复用半成品；请另选新目标。整个导入不跨批原子，必须专用空目标。只支持已登记、同主名、含完整原件与清单的 sidecar；旧版、歧义、多主名、链接、孤儿、未知字段或冲突会保守拒绝。任务、会话、设置、凭据、术语表、用量、回收账本和缓存不迁移。
 
-插件开发入口 `await apply(ctx, { storageNextDir: ABS_NEW_LIBRARY })` 只注册 `Paper_library`、`Paper_read`、`Paper_annotate` 支持的动作，不开启旧 HTTP/任务/解析，也不允许一个工具写两个库。未配置沿用旧入口。可用 `openStore(abs)`、`add(input)`、`await addBatch(inputs)`、`item(ids, request)`、`edit(id, expectedVersion, changes)`、`list`、`search`、`read`、`verify`、`close`；见 `test/next-store.test.js`。低层 API 假设已解析、可信的 JSON 数据；真实 PDF 签名与旧清单校验由离线导入器承担。
+插件开发入口 `await apply(ctx, { storageNextDir: ABS_NEW_LIBRARY })` 只注册 `Paper_library`、`Paper_read`、`Paper_annotate` 支持的动作，不开启旧 HTTP/任务/解析，也不允许一个工具写两个库。同时开启 `storageNextAnalysis: true` 才接入第 9 节的新库解析。两者均未配置沿用旧入口。可用 `openStore(abs)`、`add(input)`、`await addBatch(inputs)`、`item(ids, request)`、`edit(id, expectedVersion, changes)`、`list`、`search`、`read`、`verify`、`close`；见 `test/next-store.test.js`。低层 API 假设已解析、可信的 JSON 数据；真实 PDF 签名与旧清单校验由离线导入器承担。
 
 ## 3. 实测与未解决问题
 
@@ -220,3 +220,29 @@ try {
 ### 验证与限制
 
 Windows 独立 Node 26.13.1，`node --test --test-isolation=none --test-reporter=spec test/next-workflow.test.js` 6/6。逐文件另测 next-reader、next-store、next-tools、next-import、next-search、next-pack、next-journal、read-tool、translate-queue、translate-queue-settled、translate-table，合计 12 文件 99 通过，无跳过。测试含快照后重解析与译文回放、跨连接竞争、歧义与同内容重解析、长文分层、孤立旧译文、取消和真实工具读取。全部为隔离合成数据，解析回调和模型流为测试替身，未调用 MinerU 或真实模型。此为存储 API 和队列适配层，不是 `Paper_analysis`、宿主后台任务、GUI、计费或持久队列的完整切换。未重跑独立进程故障、真实库迁移或万篇压力。
+
+## 9. P1：宿主解析工具、作业与持久回执（基线 3b3a457）
+
+### 入口与范围
+
+`await apply(ctx, { storageNextDir: ABS_NEW_LIBRARY, storageNextAnalysis: true })` 在隔离库注册第四个工具 `Paper_analysis`。只给目录仍是三个工具；只开启解析而没给独立目录则拒绝加载，不启动旧库。该开关面向开发接入，不是已部署的设置页选项。新建库及恢复副本为 `dsh-paper-next/5`，新增解析任务事件，不改变 V4 正文包布局。旧 `/1`–`/4` 不原地升级，V4 仍可通过第 8 节 API 解析；旧库显式开启宿主解析时拒绝加载。旧程序不能打开 V5。
+
+- 单个本地 PDF 绝对路径或完整 documentId。原件相同直接返回最新可读结果；明确传 `reparse: true` 只接受库内 ID。回收站论文须先还原。多行、文件夹、网络来源、`library: false` 和独立导出不支持，不借旧工具兜底。
+- 需要会话和可用的宿主 jobs 服务。`wait_ms` 默认 0，上限 120000。`jobId` 只用于当前宿主作业，`job_output` 查询、`job_kill` 取消。调用等待中断不取消后台解析，沿用公开回执的 deferContext；只传 `taskId` 查询同一会话的持久记录。终态保留原任务状态，目录展示当前版本，不是历史正文快照。
+- 实际使用会提交 PDF 到 MinerU，可能计费。未注入 `sdkParse` 时沿用旧配置的只读 SDK 配置解析器；不复制配置、不启动旧仓库。测试注入替身时不读取该配置。单次 VLM 请求，沿用默认语言、OCR、超时、宿主实例内并发闸门及提交频控，不自动改模型或重新计费。不同进程共享论文互斥，不共享速率额度。
+- 本地路径先检查 PDF 文件头及摘要，排队后再读并核对摘要；SDK 接收库内不可变原件路径，用户路径不写入任务表。优先从 SDK 本地 ZIP 读取唯一正文和块列表，仅按 Markdown 或结构行引用提取图片；没有本地 ZIP 时读该次目录的固定文件，缺图才按回执下载归档。缺图、歧义 ZIP、版本冲突不替换原结果。**当前保留独立库内 sdk-output 的逐次桥接产物**（可含完整 ZIP、Markdown、块列表），另可能留有不可达原件和包；不自动回收，不应将正文包节省量当作此流程的总磁盘收益。
+
+### 任务与崩溃语义
+
+1. jobs 接受后，在同步 run 中登记任务；排队和运行各提交一个持久事件。对同一文档的排队和运行记录有一条唯一约束。无可用作业服务不派发 SDK；等待并发位时也能直接取消。关闭插件先取消并等待任务，再关库。已提交远端的请求不承诺退款或撤销远端处理。
+2. `add` 或 `reparse` 同笔事务核对任务、来源和期望版本，将任务置为 ready。论文和回执使用相同提交序号；搜索仍在查询或 sync 时追平。任务单独更新不推进全文索引。提供方诊断不返回或持久化。
+3. 日志先提交、主库暂时失败时，仅对已决定的任务事件执行追平，不重做解析。持续无法确认时返回 `PENDING` 和任务编号，重开核对，不能据此重提。故障注入先复现了登记回执缺失及运行状态滞留，修正后对登记、开始、发布三处各注入一次主库提交失败，每篇 SDK 替身只调用一次；持续失败后重开可查 ready。
+4. 进程异常消失后，按任务查询或同篇再次登记时检查持有者 PID，只有明确不存在才记 interrupted。恢复至另一目录时全部未结算任务在副本中中断，不影响源库；不自动重新投递，以免重复计费。PID 复用、进程仍活但执行线程消失、权限不明、持续故障后同进程重载均可能延迟判定；这不是自动续跑或多机租约。
+
+### 实测与限制
+
+Windows Node 26.13.1 / SQLite 3.54.1，逐文件 `node --test --test-isolation=none --test-reporter=spec test/<名称>.test.js`。17 文件共 129 通过、0 失败、0 跳过：
+
+`next-analysis` 11、`concurrency-gate` 6、`next-workflow` 6、`next-tools` 4、`next-journal` 6、`next-store` 9、`next-reader` 6、`next-import` 7、`next-search` 6、`next-pack` 10、`next-image` 6、`read-tool` 16、`translate-queue` 16、`translate-queue-settled` 3、`translate-table` 10、`job-facade` 6、`next-parse-exit` 1。
+
+`next-analysis` 含真实 Cordis 原生工具注册、执行、参数和输出模式校验；jobs 服务、SDK 进程和 HTTP 响应由离线替身提供。另测旧物化入口的 ZIP 回读及多结构拒绝。当前运行宿主 0.4.0-alpha.1 的工具与 jobs 接口只读核对，不等于在运行实例中装载验证。`next-parse-exit` 受限时 spawnSync EPERM，获授权后单独运行：子进程持久登记 running 后以 37 退出，父进程只读核实 PID 和初态，查询中断一次，再允许显式登记。未跑含递归清理的旧集成套件、真实 SDK、模型、实际桌面 UI、万篇或物理掉电验收；没有部署、迁移、合并或推送。
