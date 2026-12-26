@@ -11,6 +11,7 @@ import { requestedFilesFromZip } from '../lib/result-archive.js'
 import { openStore, restoreStore } from '../lib/next-store.js'
 import { blobPath } from '../lib/next-pack.js'
 import { capacity } from './next-capacity.mjs'
+import { references } from './next-references.mjs'
 import { orchardPdf } from './next-orchard.mjs'
 
 export function features(content) {
@@ -77,6 +78,41 @@ async function readWindows(dir, root, id, expected, files) {
   } finally { close() }
 }
 
+// Exercise the real decoded ZIP, not the SDK, against an independent synthetic store.
+async function repeatedParse(dir, pdf, markdown, contentList, files) {
+  const root = join(dir, 'repeat'), target = join(dir, 'latest')
+  const images = Array.from(files, ([name, bytes]) => ({ name, bytes }))
+  const parser = () => ({ markdown, contentList, images })
+  const phases = []
+  let previous, ids
+  for (let i = 0; i < 3; i++) {
+    const store = openStore(root)
+    try {
+      const input = previous ? { id: previous.id, expected: previous.version } : { pdfName: 'orchard.pdf', pdf }
+      const result = await store.parse(input, parser)
+      const current = store.read(result.id).blocks.map(b => b.id)
+      if (!previous) { ids = current; store.snapshot() }
+      else { assert.deepEqual(current, ids); assert.equal(result.kept, ids.length); assert.equal(result.retired, 0) }
+      if (i === 2) assert.equal(result.pack, previous.pack)
+      previous = result
+      store.sync()
+    } finally { store.close() }
+    const { groups } = references(root)
+    assert.equal(groups.unresolved.files, 0)
+    phases.push({ live: groups.live, history: groups.historyOnly })
+  }
+  const copy = restoreStore(root, target)
+  try {
+    assert.deepEqual(copy.read(previous.id).blocks.map(b => b.id), ids)
+    copy.sync()
+    assert.equal(copy.search({ query: 'Maple' }).hits[0].blockId, ids.find(id => id.startsWith('p2-t')))
+  } finally { copy.close() }
+  const final = references(target)
+  assert.deepEqual(final.groups.live, phases.at(-1).live)
+  assert.equal(final.groups.historyOnly.files, 0)
+  return { phases, kept: ids.length, missingHistoricalPacks: final.missingHistoricalPacks }
+}
+
 export async function verifyOrchard(batch) {
   if (!/^next-live-[A-Za-z0-9_-]{6}$/.test(batch ?? '')) throw new Error('Expected synthetic batch name')
   const tmp = join(import.meta.dirname, '..', '.tmp'), base = join(tmp, batch), source = join(base, 'store')
@@ -129,8 +165,9 @@ export async function verifyOrchard(batch) {
   assert.equal(replayed.sdkBytes, 0)
   // Opening a WAL database read-only during recovery can still create -shm / -wal.
   const sourceAfter = capacity(source)
+  const repeated = await repeatedParse(dir, pdf, markdown, raw, files)
   return { rows: raw.length, blocks: expected.blocks.length, features: observed, windows,
-    before, sourceAfter, restored, withTail, replayed }
+    before, sourceAfter, restored, withTail, replayed, repeated }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

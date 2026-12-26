@@ -22,7 +22,7 @@ function category(path) {
 
 // Offline logical file lengths, not allocation units or reachability. Do not open
 // SQLite: even a read connection can create sidecars and skew this measurement.
-export function capacity(root) {
+export function capacity(root, onFile) {
   if (!isAbsolute(root) || !lstatSync(root).isDirectory() || relative(root, realpathSync.native(root))) throw new Error('Expected real absolute directory')
   const marker = join(root, 'storage-format')
   const info = lstatSync(marker)
@@ -38,6 +38,7 @@ export function capacity(root) {
       if (info.isDirectory()) { visit(path, prefix + name + '/'); continue }
       if (!info.isFile() || info.nlink !== 1) throw new Error('Expected unlinked regular file')
       const key = category(prefix + name)
+      onFile?.(path, key, info)
       const row = report.categories[key] ??= { files: 0, bytes: 0 }
       row.files++; row.bytes += info.size
       report.files++; report.bytes += info.size
