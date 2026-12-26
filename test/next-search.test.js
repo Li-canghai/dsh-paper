@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { markedSegments } from '../lib/blocks.js'
-import { initSearch, querySearch, replaceSearch } from '../lib/next-search.js'
+import { initSearch, querySearch, replaceSearch, searchWrite } from '../lib/next-search.js'
 import { pageOf, scanMatches } from '../lib/search-scan.js'
 
 function paper(id, pdfName, texts) {
@@ -151,4 +151,17 @@ test('mismatched content, anchors and incompatible tokenizer versions fail close
   assert.throws(() => search('memory'), /rebuild/)
   assert.throws(() => replaceSearch(db, 'one', []), /rebuild/)
   assert.throws(() => initSearch(db), /rebuild/)
+})
+
+test('search updates tolerate a 64-bit SQLite connection rowid without hiding errors', t => {
+  const { db, search } = fixture(t, papers)
+  db.exec('CREATE TABLE other(id INTEGER PRIMARY KEY); INSERT INTO other VALUES (9007199254740993)')
+  const write = searchWrite(db, 'UPDATE other SET id=id')
+  assert.equal(write.run().lastInsertRowid, 9007199254740993n)
+  assert.throws(() => searchWrite(db, 'INSERT INTO other SELECT * FROM other').run(), /UNIQUE/)
+  db.exec('BEGIN IMMEDIATE')
+  replaceSearch(db, 'z', [])
+  db.exec('COMMIT')
+  assert.equal(search('memory').scanned, 2)
+  assert.equal(typeof search('memory').matched, 'number')
 })
