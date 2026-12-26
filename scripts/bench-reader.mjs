@@ -38,7 +38,7 @@ export async function withTools(root, visit) {
 }
 
 export function markLegacy(root, version = 1) {
-  assert([1, 2].includes(version))
+  assert([1, 2, 3].includes(version))
   openJournal(join(root, 'db'), schema).close()
   fs.writeFileSync(join(root, 'storage-format'), `dsh-paper-next/${version}`, { flag: 'wx' })
 }
@@ -76,7 +76,7 @@ export async function measureReader(count = 1024, version = 3, compare = new Map
   fs.mkdirSync(tmp, { recursive: true })
   assert(fs.lstatSync(tmp).isDirectory() && !relative(tmp, fs.realpathSync.native(tmp)))
   const root = fs.mkdtempSync(join(tmp, 'reader-'))
-  if (version !== 3) markLegacy(root, version)
+  if (version !== 4) markLegacy(root, version)
   const store = openStore(root)
   let ref
   try {

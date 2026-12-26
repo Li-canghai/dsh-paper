@@ -190,3 +190,33 @@ normal 为第 6 节生成器；missing 去掉 Markdown，保留部分引用原�
 独立 Node 26 上原检索增量替换测试在 FTS5 删除处抛 `ERR_OUT_OF_RANGE`。内存库复现：删除已执行，连接 `last_insert_rowid()` 为 9007336693694464，后续普通删除的 `run()` 也在返回值转换时报错。索引库写语句（含水位更新）单独启用 `setReadBigInts(true)`，不吞错，查询行、词频和评分仍用 Number。回归覆盖 64 位返回值、唯一约束、替换、回滚、删除重插和原扫描排名对照。
 
 独立 Node 26 按文件运行 `node --test --test-isolation=none --test-reporter=spec <文件>`：十个 `test/next-*.test.js` 共 64 项，另 `test/read-tool.test.js` 16 项，均通过且无跳过。内嵌 Node 24.22.3 另抽验检索、阅读各 6 项通过，不计入 80 项。未跑整个旧插件套件、Node 22 CI、实际论文库、GUI 或万篇新格式导入。
+
+## 8. P1：内存解析产物与增量翻译接入（基线 f3e1c2a）
+
+新建或恢复到新目录的独立库使用 `dsh-paper-next/4`。旧 `/1` 至 `/3` 原样读写，不自动升级；解析入口在旧库调用提供方之前拒绝，避免旧读者误用机械块号或无法回放新事件。已有三代对照脚本仍显式生成对应版本。默认插件和现有用户库未改动。
+
+### 调用与提交边界
+
+```js
+import { openStore } from './lib/next-store.js'
+import { createStoreTranslationQueue } from './lib/next-translate.js'
+// 调用方提供隔离库、PDF 字节、解析回调及模型适配器，不自动获取凭据。
+const store = openStore(absoluteNewRoot)
+try {
+  const first = await store.parse({ pdf, pdfName }, parser)
+  const next = await store.parse({ id: first.id, expected: first.version }, parser)
+  const queue = createStoreTranslationQueue(store, { llm, model })
+  const receipt = await queue.enqueue('example', [{ id: next.id, scope: { mode: 'pages', pageFrom: 1, pageTo: 1 } }])
+  if (receipt.failed || receipt.cancelled) throw new Error('Translation incomplete')
+} finally { store.close() }
+```
+
+`parser({ id, pdf, pdfName, signal })` 返回完整 `{ markdown, contentList, images?: [{ name, bytes }] }`。只接受内存产物，重解析从库内校验 PDF，回调使用独立副本。复用块标记、源码回填和目录算法；缺块列表、无检索段、缺少所引用的本地图片或版本冲突不切换当前记录。部分未命中标记由 `unmatched` 报告，并非所有解析行都可全文搜索。重解析在已有快照上准备新包，版本校验通过才提交一个 `reparse` 事件，更新包、检索段数及索引水位；下次搜索或 `sync` 更新派生索引。保持原件、条目、基础译文、增量译文及批注。失败或竞争后可能留下不可达对象，不自动删除。
+
+当原始数组和资源清单完全一致时保留所有旧块号；否则仅在同页、同类型、结构内容及关联图片一致且新旧两侧都唯一时认领，忽略 bbox 位移。不做模糊配对或跨页猜测。歧义段、已删除段以及换图均可能失锚，旧笔记仍由 notes 显示为孤立；旧译文可由完整 `read` 找回，不挂到新段。按页与类型记录最大已分配序号，保留旧锚点和孤立译文占用的地址。重解析短篇也写结构目录，完整读取、局部读取及检索使用同一套块号。
+
+`store.translate(id, deps)` 复用 `selectScope`、`translateDocument`，默认增量；页范围必须完整有效，`translateAll: true` 可强制重译。读取快照后释放事务再调用模型；过期指纹重新排队，失败不覆盖非空译文，不持久化原始提供方错误。跳过未变内容不增加版本。保存前比对来源变更标识和待写译文，再按当前版本提交：异块可合并，同块竞争、重解析（即使包相同）或改名时保守拒绝，最后一刻的并发版本冲突不自动重发。队列按篇结算，部分失败可保留成功块；调用方负责取消、等待结算和关闭库。
+
+### 验证与限制
+
+Windows 独立 Node 26.13.1，`node --test --test-isolation=none --test-reporter=spec test/next-workflow.test.js` 6/6。逐文件另测 next-reader、next-store、next-tools、next-import、next-search、next-pack、next-journal、read-tool、translate-queue、translate-queue-settled、translate-table，合计 12 文件 99 通过，无跳过。测试含快照后重解析与译文回放、跨连接竞争、歧义与同内容重解析、长文分层、孤立旧译文、取消和真实工具读取。全部为隔离合成数据，解析回调和模型流为测试替身，未调用 MinerU 或真实模型。此为存储 API 和队列适配层，不是 `Paper_analysis`、宿主后台任务、GUI、计费或持久队列的完整切换。未重跑独立进程故障、真实库迁移或万篇压力。

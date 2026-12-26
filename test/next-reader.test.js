@@ -121,7 +121,7 @@ test('near matches: source, translation and unmarked extras survive edits, recov
   const original = structuredClone({ content: paper.content, translation: paper.translation, markdown: paper.markdown })
   for (const version of [2, 3]) {
     const root = fresh()
-    if (version === 2) markLegacy(root, 2)
+    markLegacy(root, version)
     let store = openStore(root), ref
     try {
       ref = (await store.addBatch([paper]))[0]
