@@ -33,11 +33,9 @@ jobs:
           cache: npm
           cache-dependency-path: package-lock.json
 
-      # DSH host provides @deepseek-ai/schemastery as a peer. The plugin's
-      # lockfile intentionally contains only its standalone runtime packages.
-      # npm ci otherwise tries to resolve the missing host peer from registry.
-      - name: Install locked dependencies (host peer external)
-        run: npm ci --legacy-peer-deps --no-audit --no-fund
+      # Standalone smoke imports the locked Schemastery peer before any host fixtures exist.
+      - name: Install locked dependencies including host schema
+        run: npm ci --include=peer --no-audit --no-fund
 
       # Integration tests instantiate DSH host services through dsh-tools.
       # Desktop supplies this dependency at runtime, not the plugin package.
@@ -146,16 +144,16 @@ jobs:
             cordis: 4.2.1
             loader: 1.2.1
             schema: 3.20.1
-          - host: 0.4.0-alpha.1
-            cordis: 4.2.2-alpha.3
-            loader: 1.2.2-alpha.3
-            schema: 3.20.2-alpha.3
+          - host: 0.4.0-rc.1
+            cordis: 4.3.0
+            loader: 1.3.0
+            schema: 3.21.0
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - run: npm ci --legacy-peer-deps --no-audit --no-fund
+      - run: npm ci --include=peer --no-audit --no-fund
       - name: Install exact released host and client fixtures
         shell: pwsh
         env:

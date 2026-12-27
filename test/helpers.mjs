@@ -8,9 +8,8 @@
  */
 import { spawnSync } from 'node:child_process'
 import { syncBuiltinESMExports } from 'node:module'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, readFileSync, realpathSync } from 'node:fs'
 import { access, mkdir, rm, stat, writeFile } from 'node:fs/promises'
-import { readFileSync } from 'node:fs'
 import os, { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 
@@ -55,12 +54,18 @@ export async function outlineBodyOf(path) {
  */
 export const REMOVE_OPTIONS = { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }
 
+// Windows runners can expose TEMP through a junction or an 8.3 alias. Resolve only
+// the fixture parent; activation must still reject aliased user-supplied runtimes.
+export function freshRuntime(prefix) {
+  return mkdtempSync(join(realpathSync.native(tmpdir()), prefix))
+}
+
 /**
  * A temp directory that is guaranteed to be removed when `t` finishes.
  * Leaking these was a real defect: 33 of the 38 trees this suite builds survived the run.
  */
 export function tempRoot(t, prefix = 'dsh-paper-') {
-  const root = mkdtempSync(join(tmpdir(), prefix))
+  const root = freshRuntime(prefix)
   t.after(async () => {
     // 若 catalog 监听挂在该临时目录下且调用方未 dispose：调用所属 catalog 的 stopInternal（同步停 token 防事件回调重挂），
     // 并等 watcher close 事件后再 rm 目录（Windows 下未关先删会挂住 node:test 进程）。

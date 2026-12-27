@@ -1,9 +1,7 @@
-import { mkdtempSync, readFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
 import { apply, API_BASE } from '../lib/index.js'
-import { createPrimitivesStub, createReactStub, modelSelectionFixture, PRIMITIVES_MODULE } from '../test/helpers.mjs'
+import { createPrimitivesStub, createReactStub, freshRuntime, modelSelectionFixture, PRIMITIVES_MODULE } from '../test/helpers.mjs'
 import { DEFAULT_PARSE_CONCURRENCY, DEFAULT_SUBMISSIONS_PER_MINUTE, SubmissionLimiter } from '../lib/resolver.js'
 
 const routes = new Map()
@@ -19,7 +17,7 @@ const ctx = {
     if (names.includes('tools')) callback({ tools: { register(definition) { registeredTools.set(definition.name, definition); return () => {} } } })
   },
 }
-apply(ctx, { runtimeDir: mkdtempSync(join(tmpdir(), 'dsh-paper-smoke-')) })
+apply(ctx, { runtimeDir: freshRuntime('dsh-paper-smoke-') })
 const route = routes.get(`${API_BASE}/state`)
 if (!route) throw new Error('state route was not registered')
 const response = await route.fetch(new Request(`http://127.0.0.1${API_BASE}/state?sessionId=smoke`, { method: 'GET' }))
