@@ -363,6 +363,17 @@ async function openLibrary(t, { items = [entry(A)], documents = [paper(A)], desi
   }
 }
 
+test('独立库目录也使用主栏布局，滚动区末尾避开输入框', async t => {
+  const nextPage = { items: [], total: 0, offset: 0, limit: 32 }
+  const { React, render } = await openLibrary(t, { items: [], extra: { nextPage } })
+  React.useLayoutEffect = React.useEffect
+  const view = render()
+  const root = React.render(view.type, view.props)
+  assert.equal(root.props['data-paper-main'], '')
+  assert.equal(root.props['data-conversation-composer-overlay'], undefined)
+  assert.equal(byClass(root, 'paper-next-scroll').props.role, 'region')
+})
+
 test('主栏视图:三栏骨架 + 固定桶与自建分类各自带计数', async t => {
   const { render } = await openLibrary(t, {
     items: [entry(A, { tags: ['统计'] }), entry(B, { status: 'read', starred: true })],
@@ -370,9 +381,8 @@ test('主栏视图:三栏骨架 + 固定桶与自建分类各自带计数', asyn
   })
   const tree = render()
   assert.equal(byClass(tree, 'paper-lib')?.props['data-dsh-paper'], true, '根节点带 data-dsh-paper（--paper-* 变量挂在它上面）')
-  // 🔴 opt-in 宿主的 overlay 契约（D180）。漏掉它，宿主 conversation.view 的容器高度就由内容决定，
-  // 74 行列表把整页顶成可滚、工具栏与筛选栏随页滚走。
-  assert.equal(byClass(tree, 'paper-lib')?.props['data-conversation-composer-overlay'], '', '根节点 opt-in 宿主 overlay 契约')
+  assert.equal(tree.props['data-paper-main'], '')
+  assert.equal(tree.props['data-conversation-composer-overlay'], undefined)
   assert.ok(byClass(tree, 'paper-lib-cats'), '左栏是分类栏')
   assert.ok(byClass(tree, 'paper-lib-list'), '中栏是论文列表')
   assert.ok(byClass(tree, 'paper-lib-side'), '右栏是详情')

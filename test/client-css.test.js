@@ -107,18 +107,21 @@ function countOf(css, selector) {
   return (css.match(pattern) ?? []).length
 }
 
-test('两个主栏的高度都由宿主给，并给浮起来的输入框留白（D180）', () => {
+test('文献库主栏按 Conversation 的可用空间布局，不再依赖旧浮层标记', () => {
   const css = styleSheet()
-  // ① 高度吃宿主钉出来的一屏。height 退成 auto＝内容高度，74 行列表就把整页顶成可滚、
-  //    工具栏随页滚走（用户实测截图）。按视口估算那套（--paper-workspace-height）一并退役 ——
-  //    留着它，"估算"迟早换个名字复活。
-  const lib = ruleOf(css, '.paper-lib')
-  assert.ok(lib, '.paper-lib 必须有规则')
-  assert.match(lib, /height\s*:\s*100%/, '高度吃宿主钉出来的那一屏')
-  assert.doesNotMatch(lib, /calc\(100vh/, '不能按视口估算高度')
-  assert.doesNotMatch(css, /--paper-workspace-height/, '估算高度那套整体退役')
-  // ② opt-in 之后 .composerSeat 变成 absolute overlay 浮在视图之上，滚动容器滚到底时最后一行
-  //    会停在输入框底下。宿主在 .scrollBody 上发布 seat 的实测高度。
+  const root = ruleOf(css, '[data-paper-main]')
+  assert.ok(root, '三栏和独立阅读必须共用主栏布局')
+  assert.match(root, /flex:1 1 0;/)
+  assert.match(root, /min-height:0;/)
+  assert.match(root, /overflow:hidden;/)
+  assert.match(root, /z-index:1;/)
+  assert.ok(root.includes('margin-block:1px calc(-1 * var(--dsh-composer-height,152px))'))
+  for (const selector of ['[data-dsh-paper]', '.paper-lib', '[data-paper-main]']) {
+    assert.doesNotMatch(ruleOf(css, selector), /height:100%|100vh/, selector)
+  }
+  assert.match(ruleOf(css, '[data-dsh-paper]:not([data-paper-main])'), /height:100%/, '侧栏仍撑满宿主')
+  assert.match(ruleOf(css, '.paper-next-scroll'), /padding-bottom:calc[(]var[(]--dsh-composer-height/)
+  assert.doesNotMatch(css, /--paper-workspace-height/)
   const rows = ruleOf(css, '.paper-lib :is(.paper-lib-cats,.paper-lib-rows,.paper-lib-side)')
   assert.ok(rows, '文献库三个滚动容器必须有留白规则')
   assert.match(rows, /padding-bottom\s*:\s*calc\(var\(--dsh-composer-height/, '留白跟着输入框的实测高度走')
