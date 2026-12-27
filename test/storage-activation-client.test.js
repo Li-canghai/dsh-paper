@@ -148,6 +148,7 @@ test('存储迁移卡挂在默认阅读签，API 只暴露约定的 GET 与 targ
   assert.ok(card, '默认阅读签要能直接找到存储迁移卡')
   assert.equal(typeof card.props.api.status, 'function')
   assert.equal(typeof card.props.api.start, 'function')
+  assert.equal(typeof card.props.api.retry, 'function')
 
   const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
   assert.ok(source.includes("status: () => api('/storage-activation'),"))
@@ -156,6 +157,45 @@ test('存储迁移卡挂在默认阅读签，API 只暴露约定的 GET 与 targ
   assert.equal(client.ACTIVATION_POLL_MS, 1500)
   assert.equal(client.activationReasonText('state.settings'), '旧设置格式或取值不受支持（state.settings）')
   assert.equal(client.activationReasonText('cached-by-backend'), 'cached-by-backend')
+})
+
+test('已提交但未加载时只能向前重试配置，完成仍由 GET 确认', async t => {
+  const React = createLiveReact(), { client } = loadClient(React, createPrimitivesStub())
+  let loaded = false, attempts = 0
+  const api = { status: async () => ({ ...ACTIVE, configPending: !loaded }),
+    start: () => assert.fail('不能重新导入'),
+    retry: async () => {
+      attempts++
+      if (attempts === 1) throw new Error('配置保存失败')
+      loaded = true
+    } }
+  React.mount(client.StorageMigrationCard, { view: 'page', api })
+  t.after(() => React.unmount())
+  await settle()
+  assert.doesNotMatch(textOf(React.tree()), /当前已启用新库/)
+  assert.equal(textInput(React.tree()), undefined)
+  const retry = () => buttonNamed(React.tree(), '重试启用新库')
+  const button = retry()
+  button.props.onClick(); button.props.onClick()
+  await settle()
+  assert.equal(attempts, 1)
+  assert.match(textOf(React.tree()), /配置保存失败/)
+  retry().props.onClick()
+  await settle()
+  assert.equal(attempts, 2)
+  assert.equal(retry(), undefined)
+  assert.match(textOf(React.tree()), /当前已启用新库/)
+})
+
+test('直接打开已加载的新库设置，不重复展示迁移卡或发起迁移', async t => {
+  const React = createLiveReact(), { client } = loadClient(React, createPrimitivesStub())
+  t.after(() => React.unmount())
+  for (const status of [{ ...ACTIVE, configPending: false }, { state: 'standalone' }]) {
+    React.mount(client.StorageMigrationCard, { view: 'page', api: { status: async () => status } })
+    assert.equal(React.tree(), null, '状态加载中不应闪现迁移卡')
+    await settle()
+    assert.equal(React.tree(), null)
+  }
 })
 
 test('迁移卡披露不迁移的数据，必须显式确认且 POST 说了 active 仍要 GET 确认', async t => {

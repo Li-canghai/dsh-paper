@@ -38,9 +38,15 @@ test('purge removes current references and postings, keeps shared objects and su
     assert.equal(a.artifacts.get(notes).toString(), 'earlier')
     assert.equal(b.search({ query: 'memory' }).matched, 2)
     a.item([id], { action: 'trash' })
-    a.snapshot()
+    const earlier = a.snapshot(), latest = a.snapshot()
     const version = b.get(id).version
-    a.purge(id, version)
+    const original = a.get(id).pdfPath
+    const removed = a.purge(id, version)
+    assert.equal(removed.cleanupPending, undefined)
+    assert.equal(fs.existsSync(earlier.file), false)
+    assert.equal(fs.existsSync(latest.file), false)
+    assert.equal(removed.files, 3)
+    assert.equal(fs.existsSync(original), false)
     assert.throws(() => b.setLibrary(library), /conflict/)
     assert.throws(() => b.detach('s', [keep], session.version), /conflict/)
     assert.deepEqual(b.session('s').value, { desired: [keep], documentIds: [keep], delivered: [keep], deliveredUnavailable: [] })
@@ -54,7 +60,7 @@ test('purge removes current references and postings, keeps shared objects and su
     assert.equal(b.verify().documents, 1)
   } finally { a.close(); b.close() }
   const report = references(root)
-  assert.equal(report.groups.historyOnly.files, 3)
+  assert.equal(report.groups.historyOnly.files, 0)
   assert.equal(report.groups.unresolved.files, 0)
   const copy = restoreStore(root, join(temp(), 'copy'))
   try {

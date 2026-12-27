@@ -481,7 +481,7 @@ export function createReactStub() {
      * 于是"离开标签再回来"这条路径在替身里永远不会发生，测不出任何东西。
      */
     unmount(component) { perComponent.delete(component) },
-    render(component, props) {
+    render: function render(component, props) {
       let entry = perComponent.get(component)
       if (entry === undefined) {
         entry = { hooks: [], cursor: 0 }
@@ -491,8 +491,8 @@ export function createReactStub() {
       current = entry
       try {
         const tree = component(props)
-        // The slot now routes to a separate legacy reader. Keep its hook state per component.
-        return tree?.type?.name === 'LegacyPaperPanel' ? this.render(tree.type, tree.props) : tree
+        // Window tests drive the actual shared reader's mount/visibility effects explicitly.
+        return tree?.type?.name === 'PaperReaderPanel' && !tree.props.target ? render(tree.type, tree.props) : tree
       } finally {
         current = fallback
       }

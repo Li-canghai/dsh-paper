@@ -1,4 +1,5 @@
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
 import { isDeepStrictEqual } from 'node:util'
 import { readAssets } from '../lib/next-document.js'
@@ -19,7 +20,7 @@ function inventory(root) {
 }
 
 function projection(db) {
-  const papers = db.prepare(`SELECT id, pack, count, trashed, json_extract(value,'$.kind') AS kind FROM sources
+  const papers = db.prepare(`SELECT id, pack, count, trashed, json_extract(value,'$.kind') AS kind,json_extract(value,'$.pdfDigest') AS pdfDigest FROM sources
     JOIN papers ON document_id=id ORDER BY id`).all()
   if (db.prepare('SELECT count(*) AS n FROM sources').get().n !== papers.length ||
       db.prepare('SELECT count(*) AS n FROM papers').get().n !== papers.length) throw new Error('Incomplete catalog')
@@ -43,7 +44,21 @@ function replay(root) {
       history.set(pack, count)
     }
     const info = inspectJournal(join(root, 'db'), {
-      start(seq) { if (seq === 0) frozen = projection(memory) },
+      start(seq, baseline) {
+        if (baseline) {
+          memory.exec('ROLLBACK')
+          memory.prepare('ATTACH DATABASE ? AS frozen').run(pathToFileURL(baseline).href + '?immutable=1')
+          const tables = memory.prepare("SELECT name,sql FROM frozen.sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'").all()
+          for (const { name, sql } of tables) {
+            if (!/^[a-zA-Z0-9_]+$/.test(name)) throw new Error('Invalid baseline table')
+            memory.exec(sql)
+            memory.exec(`INSERT INTO main.${name} SELECT * FROM frozen.${name}`)
+          }
+          for (const { sql } of memory.prepare("SELECT sql FROM frozen.sqlite_schema WHERE type='index' AND sql IS NOT NULL").all()) memory.exec(sql)
+          memory.exec('DETACH DATABASE frozen; BEGIN')
+          frozen = projection(memory)
+        } else if (seq === 0) frozen = projection(memory)
+      },
       event(e, seq, snapshotSeq) {
         schema.apply(memory, e, seq)
         if (e.type === 'preference' && e.name.startsWith('file:')) earlier.add(e.value)
@@ -98,6 +113,10 @@ export function references(root) {
     const pdf = blobPath(root, row.id, 'pdf')
     check(pdf, row.id)
     const owned = new Set([pdf, packPath(root, row.pack)])
+    if (row.pdfDigest && row.pdfDigest !== row.id) {
+      const revision = blobPath(root, row.pdfDigest, 'pdf')
+      check(revision, row.pdfDigest); owned.add(revision)
+    }
     for (const image of assets(row.pack, row.count)) {
       const path = blobPath(root, image.id, image.format)
       check(path, image.id)

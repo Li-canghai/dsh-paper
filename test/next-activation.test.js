@@ -72,6 +72,28 @@ function validFixture(options = {}) {
   return { ...dirs, doc, documents }
 }
 
+test('activation migrates task, job, usage and deletion history without replaying requests', async () => {
+  const { source, target, doc, documents } = validFixture()
+  const job = { id: 'j1', sessionId: 's', status: 'queued', documentId: doc.id, kind: 'translate' }
+  writeState(source, documents, { jobs: { j1: job } })
+  put(join(source,'usage.json'), { version: 1, records: { j1: { documentId: doc.id, usage: { inputTokens: 8, outputTokens: 7 } } } })
+  put(join(source,'tasks.json'), { schemaVersion: 1, tasks: [{ id: 't1', sessionId: 's', items: [{ documentId: doc.id, jobId: 'j1' }] }] })
+  put(join(source,'trash-log.json'), { schemaVersion: 1, entries: [{ documentId: doc.id, files: 2 }] })
+  put(join(source,'parse-export.json'), { schemaVersion: 1, items: [{ id: 'e1', status: 'ready', pdfName: 'sample.pdf' }] })
+  await startActivation({ legacyRoot: source, targetRoot: target, freezeLegacy: () => () => {} })
+  const restored = restoreStore(target, join(dirname(target), 'restored'))
+  try {
+    assert.equal(restored.history('job','s','j1')[0].status, 'interrupted')
+    assert.equal(restored.history('task','other','t1').length, 0)
+    assert.equal(restored.history('task','s','t1')[0].items[0].jobId, 'j1')
+    assert.equal(restored.history('trash','s')[0].files, 2)
+    assert.equal(restored.history('export','s')[0].status, 'ready')
+    assert.equal(restored.translations.usage(doc.id).summary.totalTokens, 15)
+    assert.equal(restored.translations.usage('').summary.calls, 1)
+    assert.equal(restored.translations.panel('s').jobs.length, 0)
+  } finally { restored.close() }
+})
+
 test('activation migrates CSL, exact downloads and known caches without copying cache bytes; replay retains replacements', async () => {
   const { batch, source, target, doc, documents } = validFixture()
   const id = 'https://example.org/style/one', style = 'custom-' + digest(id).slice(0, 24)

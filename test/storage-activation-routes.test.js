@@ -1,11 +1,19 @@
 import assert from 'node:assert/strict'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { lstatSync, mkdirSync, mkdtempSync, realpathSync } from 'node:fs'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
 import { API_BASE, apply } from '../lib/index.js'
 import { PaperRepository } from '../lib/storage.js'
 import { readActivation, startActivation } from '../lib/next-activation.js'
-import { tempRoot } from './helpers.mjs'
+
+// Activation owns persistent records. Keep each synthetic library in a separate workspace batch.
+function fresh() {
+  const tmp = join(import.meta.dirname, '..', '.tmp')
+  mkdirSync(tmp, { recursive: true })
+  assert(lstatSync(tmp).isDirectory() && realpathSync.native(tmp) === tmp)
+  return mkdtempSync(join(tmp, 'activation-route-'))
+}
 
 function host(config, editor) {
   const routes = new Map()
@@ -24,12 +32,14 @@ function host(config, editor) {
 }
 
 test('activation HTTP reports state, blocks excluded settings and non-fresh target before ConfigEditor', async t => {
-  const root = tempRoot(t, 'dsh-activation-route-')
+  const root = fresh()
   const runtime = join(root, 'runtime'), target = join(root, 'new')
   await mkdir(runtime)
   await writeFile(join(runtime, 'state.json'), JSON.stringify({ version: 3, documents: {}, jobs: {}, selections: {}, settings: { translationPages: 501 } }))
   let edits = 0
   const api = host({ runtimeDir: runtime }, { async edit() { edits++ } })
+  assert.equal((await api.post('/storage-activation/start', { retryOnly: true, targetRoot: target })).status, 409)
+  assert.equal(readActivation(runtime).state, 'legacy')
   assert.equal((await api.get('/storage-activation')).body.state, 'legacy')
   const rejected = await api.post('/storage-activation/start', { targetRoot: target })
   assert.equal(rejected.status, 409)
@@ -39,7 +49,7 @@ test('activation HTTP reports state, blocks excluded settings and non-fresh targ
 })
 
 test('missing ConfigEditor is rejected before any irreversible activation attempt', async t => {
-  const root = tempRoot(t, 'dsh-activation-route-')
+  const root = fresh()
   const runtime = join(root, 'runtime')
   await mkdir(runtime)
   let api = host({ runtimeDir: runtime }, undefined)
@@ -51,7 +61,7 @@ test('missing ConfigEditor is rejected before any irreversible activation attemp
 })
 
 test('successful activation verifies the new library before requesting the one-way full-mode ConfigEditor change', async t => {
-  const root = tempRoot(t, 'dsh-activation-route-')
+  const root = fresh()
   const runtime = join(root, 'runtime'), target = join(root, 'new')
   await mkdir(runtime)
   let edited
@@ -71,7 +81,7 @@ test('successful activation verifies the new library before requesting the one-w
 })
 
 test('an active binding refuses legacy mode and a mismatched or non-full new mode', async t => {
-  const root = tempRoot(t, 'dsh-activation-route-')
+  const root = fresh()
   const runtime = join(root, 'runtime')
   await mkdir(runtime)
   await writeFile(join(runtime, 'state.json'), JSON.stringify({ version: 3, documents: {} }))
@@ -84,17 +94,31 @@ test('an active binding refuses legacy mode and a mismatched or non-full new mod
   assert.equal(legacyAttempt.routes.has(API_BASE + '/storage-activation/start'), true)
   await assert.rejects(apply({ logger: { info() {}, warn() {}, error() {} }, inject() {} }, { runtimeDir: runtime, storageNextDir: activeTarget }), /storageNextFull=true/i)
   await assert.rejects(apply({ logger: { info() {}, warn() {}, error() {} }, inject() {} }, { runtimeDir: runtime, storageNextDir: join(root, 'wrong-target'), storageNextFull: true }), /绑定/)
+  let edits = 0, dispose
+  const editor = { async edit() { edits++ } }
   const routes = new Map()
-  apply({ logger: { info() {}, warn() {}, error() {} }, get() {}, effect: setup => setup(), on() {}, inject(names, callback) {
+  await apply({ logger: { info() {}, warn() {}, error() {} }, get: name => name === 'configEditor' ? editor : undefined,
+    fiber: { entry: {} }, effect: setup => { dispose = setup() }, on() {}, inject(names, callback) {
     if (names.includes('connection')) callback({ connection: { fetch: { register(route) { routes.set(route.path, route) } } } })
     if (names.includes('tools')) callback({ tools: { register() {} } })
   } }, { runtimeDir: runtime, storageNextDir: activeTarget, storageNextFull: true, sdkParse: async () => { throw new Error('must not parse') } })
-  const stateRoute = routes.get(API_BASE + '/storage-activation')
-  assert.equal((await stateRoute.fetch(new Request('http://localhost' + API_BASE + '/storage-activation'))).status, 200)
+  t.after(() => dispose())
+  const path = API_BASE + '/storage-activation', base = 'http://localhost' + path
+  const status = await routes.get(path).fetch(new Request(base))
+  assert.equal(status.status, 200)
+  assert.equal((await status.json()).configPending, false)
+  const retry = routes.get(path + '/start')
+  assert.deepEqual(retry.methods, ['POST'])
+  const post = origin => retry.fetch(new Request(base + '/start', { method: 'POST',
+    headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ targetRoot: join(root, 'ignore') }) }))
+  assert.equal((await post('https://elsewhere.test')).status, 403)
+  assert.equal((await post('http://localhost')).status, 200)
+  assert.equal(edits, 0, 'already running on the bound library: do not restart it')
+  assert.equal((await legacyAttempt.get('/storage-activation')).body.configPending, true)
 })
 
 test('retry after a committed binding changes only ConfigEditor and never runs the importer again', async t => {
-  const root = tempRoot(t, 'dsh-activation-route-')
+  const root = fresh()
   const runtime = join(root, 'runtime'), target = join(root, 'new')
   await mkdir(runtime)
   let calls = 0
@@ -105,6 +129,10 @@ test('retry after a committed binding changes only ConfigEditor and never runs t
   assert.equal(failedResponse.body.committed, true)
   assert.equal(readActivation(runtime).state, 'active')
   assert.equal(calls, 1)
+  assert.equal((await first.get('/storage-activation')).body.configPending, true)
+  const stale = await first.post('/storage-activation/start', { retryOnly: true })
+  assert.equal(stale.status, 503)
+  assert.equal(stale.body.committed, true)
 
   let saved
   const retry = host({ runtimeDir: runtime }, { async edit(_entry, transform) { calls++; saved = transform({ keep: true }) } })
@@ -112,6 +140,6 @@ test('retry after a committed binding changes only ConfigEditor and never runs t
   assert.equal(response.status, 200)
   assert.equal(response.body.targetRoot, target)
   assert.deepEqual(saved, { keep: true, storageNextDir: target, storageNextFull: true })
-  assert.equal(calls, 2)
+  assert.equal(calls, 3)
   assert.equal(readActivation(runtime).targetRoot, target)
 })

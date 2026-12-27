@@ -4,11 +4,13 @@
 这条链与 page-image-helper.py 完全同源（同一个 uvx + pypdfium2==5.13.0 依赖），
 因此**不新增任何依赖**，也不引入第二种 PDF 解析器。
 
-🔴 **不解析页面、不渲染**：只读 Info dict，因此对超大 PDF 也是毫秒级。
+默认只读取 Info；仅外部编辑写回时额外校验文件、交叉引用表与逐页加载。
 输出走 stdout 的定界标记（与 page-image-helper.py 同款），元数据很小，不会顶穿上限。
 """
 
+import hashlib
 import json
+import re
 import sys
 
 RESULT_BEGIN = "DSH-PAPER-META-BEGIN"
@@ -48,7 +50,27 @@ def main():
     doc = None
     try:
         import pypdfium2 as pdfium
+        if request.get('verifyDigest'):
+            with open(pdf_path, 'rb') as source:
+                digest = hashlib.sha256()
+                for chunk in iter(lambda: source.read(65536), b''):
+                    digest.update(chunk)
+                size = source.tell()
+                source.seek(max(0, size - 2048))
+                if digest.hexdigest() != request['verifyDigest'] or not re.search(rb'startxref\s+\d+\s+%%EOF\s*$', source.read()):
+                    raise ValueError('Incomplete PDF')
         doc = pdfium.PdfDocument(pdf_path)
+        if request.get('verifyDigest'):
+            if not len(doc) or not pdfium.raw.FPDF_DocumentHasValidCrossReferenceTable(doc):
+                raise ValueError('Invalid page tree or cross-reference table')
+            for index in range(len(doc)):
+                page = doc[index]
+                try:
+                    if min(page.get_size()) <= 0:
+                        raise ValueError('Invalid page')
+                finally:
+                    page.close()
+            result['verified'] = True
         # get_metadata_dict 只回文档信息字典里的键；缺失的键不会出现。
         metadata = doc.get_metadata_dict() or {}
         result["title"] = _clean(metadata.get("Title"))

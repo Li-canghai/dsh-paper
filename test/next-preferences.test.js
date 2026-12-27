@@ -225,7 +225,9 @@ test('library HTTP purge checks trash, version and active parse; empty-trash rep
     assert.equal(other.get(id), null)
     assert.ok(other.get(f.id))
     other.parseTasks.move(task, 'cancelled')
-    assert.deepEqual(await run('purge', f.id), { purged: true, documentId: f.id, jobs: 1, files: 0 })
+    const original = other.get(f.id).pdfPath
+    assert.deepEqual(await run('purge', f.id), { purged: true, documentId: f.id, jobs: 1, files: 2 })
+    assert.equal(fs.existsSync(original), false)
     assert.ok(!other.parseTasks.get(task, 's'))
     await run('purge', f.id, 404)
     assert.equal((await run('empty-trash')).purged, 0)

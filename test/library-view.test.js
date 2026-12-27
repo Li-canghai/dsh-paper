@@ -20,6 +20,7 @@ import {
   createPrimitivesStub,
   createReactStub,
   loadClient,
+  mountPaperPanel,
   mountLibraryView,
   stubClientFetch,
 } from './helpers.mjs'
@@ -571,44 +572,66 @@ test('新库主栏共用三栏、右键菜单与集合详情；打开和返回�
   await libRows(render())[0].props.onDoubleClick()
   await settle()
   assert.deepEqual(opened, [{ kind: 'dsh-paper' }, { track: true, fullscreen: false }])
-  assert.equal(view().props.target.block, 'p1-p2')
-  assert.equal(libPosts(calls).at(-1).body.action, 'opened')
-  await view().props.onExit({ documentId: A, version: 3, ratio: 0.5, block: 'p1-p3' })
-  assert.equal(libPosts(calls).at(-1).body.block, 'p1-p3')
   assert.equal(view(), undefined)
+  assert.equal(libRows(render()).length, 1)
+  assert.equal(libPosts(calls).at(-1).body.action, 'opened')
   assert.ok(byLabel(render(), '移出集合 统计'))
-  byText(render(), '全文搜索').props.onClick()
+  assert.equal(byText(render(), '全文搜索'), undefined)
+  byText(render(), '添加论文').props.onClick()
+  byText(openMenu(render()), '全文搜索').props.onClick()
   assert.equal(view().props.target.query, '')
   const hit = await view().props.onOpen(A, 'search-match')
   assert.equal(hit.block, 'search-match')
 })
 
+async function openWindowTab(React, client, block) {
+  const { Panel } = mountPaperPanel(client, React)
+  const view = React.render(Panel, { sessionId: 's', useSessions: () => undefined, useProjection: () => undefined,
+    useTabInfo: () => ({ tab: { visible: true, navigation: { params: { documentId: A, storageNext: '1', block } } } }) })
+  const read = () => React.render(view.type, view.props)
+  let open
+  React.useEffect = (fn, deps) => { if (deps?.[0] === A && deps[2] === view.props.target) open = fn }
+  read(); open(); await settle()
+  return read
+}
+
+test('新库阅读器在同一窗口切换五种视图、修改排版和编辑已经保存的划线', async t => {
+  const { React, client, render } = await openLibrary(t, { items: [{ ...entry(A), readable: true }], extra: { storageNext: true },
+    nextWindow: () => ({ documentId: A, version: 1, total: 1, offset: 0, headings: [], threads: [],
+      blocks: [{ id: 'a', page: 1, sourceText: 'Source text', zh: '翻译结果' }], marks: [{ id: 'm', blockId: 'a', quote: 'text', note: '批注', color: 'yellow' }] }) })
+  await libRows(render())[0].props.onDoubleClick()
+  await settle()
+  const read = await openWindowTab(React, client)
+  const choose = label => findNodes(read(), n => n.props?.role === 'tab' && n.children[0] === label)[0].props.onClick()
+  const body = () => findNodes(byClass(read(), 'paper-reader-layout'), n => n.props?.text).map(n => n.props.text)
+  assert.ok(byLabel(read(), '目录')); assert.ok(byLabel(read(), '并排'))
+  choose('双语'); assert.deepEqual(body(), ['Source text', '翻译结果'])
+  choose('原文'); assert.deepEqual(body(), ['Source text'])
+  choose('译文'); assert.deepEqual(body(), ['翻译结果'])
+  assert.ok(byClass(read(), 'paper-type-row-holder'))
+  choose('笔记'); assert.equal(byLabel(read(), 'text 的笔记').props.value, '批注')
+  choose('PDF'); byLabel(read(), '放大 PDF').props.onClick()
+  assert.ok(byText(read(), '125%'))
+})
+
 test('新库主栏旧定位失效时保留返回和从头打开，不显示空搜索列表或再次触发翻译', async t => {
   const row = { ...entry(A, { progress: { block: 'retired', ratio: 0.4 } }), readable: true }
-  const { React, render, calls } = await openLibrary(t, { items: [row], extra: { storageNext: true },
+  const { React, client, render, calls } = await openLibrary(t, { items: [row], extra: { storageNext: true },
     nextWindow: params => params.has('block') ? { __status: 416, status: 416 }
       : { documentId: A, version: 8, total: 1, offset: 0, blocks: [{ id: 'current', sourceText: 'new text' }], headings: [], marks: [], threads: [] } })
   await libRows(render())[0].props.onDoubleClick()
   await settle()
-  const view = findNodes(render(), node => typeof node.props?.onExit === 'function')[0]
   const before = calls.length
-  const read = () => React.render(view.type, view.props)
-  let open
-  React.useLayoutEffect = () => {}
-  React.useEffect = (fn, deps) => { if (deps?.[1] === view.props.target) open = fn }
-  read()
-  const dispose = open()
-  await settle()
+  const read = await openWindowTab(React, client, 'retired')
   const failure = read()
-  assert.ok(byText(failure, '返回文献库'))
+  assert.equal(libRows(render()).length, 1)
   assert.match(textOf(failure), /原定位已失效/)
   assert.doesNotMatch(textOf(failure), /此页暂无论文/)
   await byText(failure, '从头打开').props.onClick()
-  assert.match(textOf(read()), /new text/)
+  assert.ok(findNodes(read(), n => n.props?.text === 'new text').length)
   assert.deepEqual(calls.slice(before).map(c => [c.path, new URLSearchParams(c.query).get('block')]), [
     ['/next-window', 'retired'], ['/next-window', null],
   ])
-  dispose()
 })
 
 test('打开论文进入右侧阅读页，左侧保留文献库与已有选择', async t => {

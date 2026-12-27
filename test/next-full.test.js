@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import { createHash } from 'node:crypto'
+import { addressKey } from '../lib/next-address.js'
 import { join, relative } from 'node:path'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
@@ -63,10 +65,10 @@ async function host(dir, root, metadataResolver, options = {}) {
           return plug.tools.register(tool)
         } } }))
       },
-      get: key => key === 'jobs' ? jobsService : scope.get(key),
+      get: key => key === 'jobs' ? jobsService : key === 'agents' && options.agents ? options.agents : scope.get(key),
     }, { runtimeDir: join(dir, 'legacy'), storageNextDir: root, storageNextFull: true,
       ...options,
-      metadataResolver, readPdfMetadata: async () => ({ title: 'Orchard measurements', author: 'Ada Lee' }),
+      metadataResolver, readPdfMetadata: async (path, options) => options?.verifyDigest ? { verified: true } : ({ title: 'Orchard measurements', author: 'Ada Lee' }),
       fetch: async () => { throw new Error('No network') },
       renderPageImages: async (req, config) => ({ images: [{ path: join(config.cacheDir, 'page.webp'), data: Buffer.from('page') }] }),
       async sdkParse({ outputDir, language, ocr, timeoutMs }) {
@@ -144,6 +146,72 @@ async function translationFixture(t, send, settings = {}) {
   const panel = () => get('/state?sessionId=' + sessionId)
   return { dir, store, sessionId, post, get, job, panel, id, other, calls, close }
 }
+
+test('full reader sends selection and metadata conflicts to the current session without editing facts', async () => {
+  const dir = fresh(), root = join(dir,'store'), store = openStore(root)
+  const { id } = store.add({ pdfName: 'a.pdf', pdf: orchardPdf(true), markdown: 'sample', metadata: { year: '2022' },
+    content: [{ type: 'text', page_idx: 0, text: 'sample' }] })
+  const sent = []
+  const h = await host(dir, root, { resolve: async () => ({ fields: { year: '2024' }, sources: [] }) }, {
+    agents: { get: session => session === 's' ? { followup: message => sent.push(message) } : null },
+  })
+  try {
+    const body = { sessionId: 's', documentId: id }
+    assert.equal((await (await h.post('/select-ask', { ...body, quote: 'sample', question: 'why?', blockId: 'p1-p1' })).json()).delivered, true)
+    const result = await (await h.post('/metadata-conflict-ask', body)).json()
+    assert.equal(result.delivered, true, JSON.stringify(result))
+    assert.equal(sent.length, 2)
+    for (const message of sent) assert.ok(JSON.stringify(message).includes(id))
+    assert.equal(store.get(id).year, '2022')
+  } finally { await h.close(); store.close() }
+})
+
+test('full reader: annotations, matching, glossary usage, injection, mirror and position survive replay', async t => {
+  const { post, get, dir, store, sessionId, id } = await translationFixture(t, () => '树')
+  const folder = join(dir, 'mirror')
+  fs.mkdirSync(folder)
+  const expected = store.get(id).version
+  const version = store.updateCatalog({ rows: [{ id, expected, changes: { sourceDir: folder } }] })
+  const path = '/reader-info?sessionId=' + sessionId + '&documentId=' + id
+  assert.equal((await get(path)).injected, false)
+  await post('/selection', { documentIds: [id], selected: true })
+  assert.equal((await get(path)).injected, true)
+  const { blocks } = await get('/next-window?id=' + id)
+  const blockId = blocks[0].id, quote = blocks[0].sourceText
+  await post('/library', { action: 'progress', autosave: true, documentId: id, version, block: blockId, ratio: 0.3 })
+  assert.equal(store.get(id).version, version)
+  const base = { documentId: id, blockId, quote, sourceLanguage: 'source' }
+  const added = await post('/marks', { ...base, version, note: 'sample', color: 'yellow' })
+  const panel = await get('/reader?sessionId=' + sessionId + '&documentId=' + id)
+  assert.equal(panel.blocks[0].id, blockId)
+  assert.equal(panel.document.id, id)
+  assert.equal(panel.version, added.version)
+  const context = await get(path + '&context=1&version=' + panel.version)
+  assert.equal(context.marks[0].note, 'sample')
+  assert.ok(Array.isArray(context.references))
+  await get(path + '&context=1&version=' + version, 409)
+  const v = store.edit(id, added.version, { translations: [{ id: blockId, zh: '树' }] })
+  await post('/marks', { ...base, action: 'remove', id: added.added, version }, 409)
+  const aligned = await post('/gloss', { ...base, version: v, markId: added.added, align: true })
+  assert.equal(aligned.parallelQuote, '树')
+  assert.equal((await get(path + '&notes=1')).notes[0].parallelQuote, '树')
+  const gloss = await post('/gloss', { ...base, quote: 'tree' })
+  assert.ok(gloss.zh, JSON.stringify(gloss))
+  assert.equal((await post('/select-ask', { ...base, question: 'why?' })).delivered, false)
+  const out = await post('/mirror', base)
+  assert.equal(out.mirrored, true)
+  assert.equal(fs.readFileSync(out.markdown, 'utf8'), 'First')
+  assert.equal((await post('/mirror', base)).reason, 'unchanged')
+  await post('/marks', { ...base, action: 'update', id: added.added, note: 'edited', color: 'blue' })
+  const restored = restoreStore(store.root, join(dir, 'replay'))
+  try {
+    assert.equal(restored.get(id).item.progress.block, blockId)
+    assert.equal(restored.read(id).marks[0].note, 'edited')
+    assert.equal(restored.translations.usage(id).summary.reports, 1)
+  } finally { restored.close() }
+  await post('/marks', { ...base, action: 'remove', id: added.added })
+  assert.equal((await get(path + '&notes=1')).total, 0)
+})
 
 test('queue-only state omits session payload and counts attached, retried and foreign papers exactly once', async t => {
   const { id, other, store, panel, sessionId, get, post } = await translationFixture(t, async () => '未调用')
@@ -404,7 +472,7 @@ test('translation HTTP: auto-open respects settings, never resubmits a cancellat
   assert.equal(calls.length, 1)
 })
 
-test('translation HTTP: disposal interrupts active and queued work, restored copies require manual retry', async t => {
+test('translation HTTP: disposal interrupts active and hands off queued work, restored copies require manual retry', async t => {
   const started = Promise.withResolvers()
   const f = await translationFixture(t, async (n, req) => {
     started.resolve()
@@ -415,7 +483,7 @@ test('translation HTTP: disposal interrupts active and queued work, restored cop
   const batch = await post('/translate-batch', { documentIds: [id, other] }, 202)
   await started.promise
   await f.close()
-  assert.deepEqual(store.translations.lookup(sessionId,batch.taskId).map(row => row.status), ['interrupted','interrupted'])
+  assert.deepEqual(store.translations.lookup(sessionId,batch.taskId).map(row => row.status), ['interrupted','queued'])
   assert.equal(calls.length, 1)
   const restored = restoreStore(store.root, join(dir, 'after-close'))
   try {
@@ -423,6 +491,37 @@ test('translation HTTP: disposal interrupts active and queued work, restored cop
     assert.equal(restored.translations.usage('').summary.reports, 1)
     assert.equal(restored.read(id).translation.blocks?.length ?? 0, 0)
   } finally { restored.close() }
+  let sent = 0
+  const h = await host(dir, store.root, {}, { translateHost: () => ({ llm: { async prepareCall(config) {
+    return { config, async *stream() {
+      sent++
+      yield { type: 'text-delta', text: '已恢复' }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    } }
+  } } }) })
+  try {
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(store.translations.lookup(sessionId,batch.taskId).map(r => r.status), ['interrupted','ready'])
+    assert.ok(sent > 0)
+  } finally { await h.close() }
+})
+
+test('queued parse is reclaimed once under its existing id, not on an independent restore', async () => {
+  const dir = fresh(), root = join(dir, 'store'), store = openStore(root)
+  store.setPreference('settings', { parseLanguage: 'en', parseOcr: true, parseTimeoutMs: 60000 }, 0)
+  const { id, version } = store.add({ pdfName: 'open.pdf', pdf: orchardPdf(true), markdown: 'test', content: [] })
+  const owner = 'full-session'
+  const { task } = store.parseTasks.beginBatch(owner, 'restart', [{ id, expected: version, source: 'library', name: 'open.pdf' }])
+  store.parseTasks.transfer(task, process.pid, -1)
+  const copy = restoreStore(root, join(dir, 'offline'))
+  try { assert.equal(copy.parseTasks.get(task, owner).status, 'interrupted') } finally { copy.close() }
+  const h = await host(dir, root, {})
+  try {
+    await h.finish('native-1')
+    assert.equal(store.parseTasks.get(task, owner).status, 'ready')
+    assert.equal(h.calls(), 1)
+    assert.equal(store.parseTasks.resumable().length, 0)
+  } finally { await h.close(); store.close() }
 })
 
 test('translation HTTP: automatic submission after parse requires both switches, explicit open reuses completion', async () => {
@@ -495,6 +594,149 @@ test('translation HTTP: cross-connection claim, reparse exclusion and global can
     peer.parseTasks.move(batch.items[0].task, 'cancelled')
     assert.equal(calls.length, 0)
   } finally { peer.close() }
+})
+
+test('migrated task uses the latest visible parse per document, not a job id or history page', async () => {
+  const dir = fresh(), root = join(dir, 'store'), store = openStore(root)
+  const { historyRows } = await import('../lib/next-history.js')
+  const sessionId = 'full-session', id = 'task-00000000-0000-4000-8000-000000000001', documentId = 'a'.repeat(64)
+  const task = { id, sessionId, kind: 'pdf-analysis', items: [{ documentId, key: documentId, label: 'old.pdf', pdfPath: 'private.pdf' }] }
+  const job = { documentId, sessionId, status: 'failed', createdAt: '2024' }
+  store.importHistory([...historyRows('tasks.json', { schemaVersion: 1, tasks: [task] }), ...historyRows('jobs', {
+    old: job, latest: { ...job, status: 'ready', createdAt: '2025' }, foreign: { ...job, sessionId: 'other', createdAt: '2026' },
+    translation: { ...job, kind: 'translate', createdAt: '2027' },
+    ...Object.fromEntries(Array.from({ length: 55 }, (_, i) => ['job' + i, { ...job, documentId: 'doc' + i }]))
+  })])
+  store.close()
+  const h = await host(dir, root)
+  try {
+    const url = API_BASE + '/task?id=' + id + '&sessionId='
+    assert.equal((await h.get(url + 'other')).status, 404)
+    const result = await (await h.get(url + sessionId)).json()
+    assert.equal(result.progress.percent, 100)
+    const answer = await h.call('analysis', { taskId: id })
+    assert.equal(answer.papers[0].status, 'ready')
+    assert.equal(answer.papers[0].documentId, documentId)
+    assert(!JSON.stringify(answer).includes('private.pdf'))
+    assert.equal(h.calls(), 0)
+  } finally { await h.close() }
+})
+
+test('full mode keeps old analysis links scoped to the paper and loads outlines only on read', async t => {
+  const dir = fresh(), root = join(dir, 'store'), store = openStore(root)
+  t.after(() => store.close())
+  const name = 'images/图 #1.jpg', bytes = Buffer.from([255, 216, 255, 42])
+  const { id, version } = store.add({ pdfName: 'diagram.pdf', pdf: orchardPdf(), markdown: 'Text',
+    outline: 'Section one [b:p1-p1 .. b:p1-p1]\n', images: [{ name, bytes }],
+    content: [{ type: 'image', img_path: './' + name, page_idx: 0 }] })
+  const h = await host(dir, root, {})
+  t.after(() => h.close())
+  store.attach(h.session.id, [id])
+  const get = (path, headers) => h.get(API_BASE + path, headers)
+  const status = await (await get('/storage-activation')).json()
+  assert.equal(status.state, 'standalone')
+  const state = await (await get('/state?sessionId=' + h.session.id)).json()
+  assert.equal(state.documents[0].id, id)
+  assert.doesNotMatch(JSON.stringify(state), /pdfPath|markdownPath|outlineText|Section one/)
+  const panel = await (await get('/reader?sessionId=' + h.session.id + '&documentId=' + id)).json()
+  assert.equal(panel.outlineText, 'Section one [b:p1-p1 .. b:p1-p1]')
+  assert.equal(panel.blocks[0].imagePath, name)
+  const base = '/analysis-asset?documentId=' + id + '&path='
+  const url = base + encodeURIComponent(name)
+  const modern = '/next-image?id=' + id + '&name=' + encodeURIComponent(name)
+  for (const path of [url, base + encodeURIComponent(encodeURIComponent(name)), base + encodeURIComponent('./' + name), modern + '&version=' + version]) {
+    const result = await get(path)
+    assert.equal(result.status, 200)
+    assert.equal(result.headers.get('content-type'), 'image/jpeg')
+    assert.equal(result.headers.get('x-content-type-options'), 'nosniff')
+    assert.deepEqual(Buffer.from(await result.arrayBuffer()), bytes)
+  }
+  assert.equal((await get(modern)).status, 400)
+  assert.equal((await get(url, { origin: 'https://other.test' })).status, 403)
+  for (const bad of ['', '../file', 'C:/file', '/outside', 'images/%2e%2e/file']) assert.equal((await get(base + bad)).status, 400)
+  assert.equal((await get(base + 'missing.png')).status, 404)
+  assert.equal((await get(url + '&version=' + (version + 1))).status, 409)
+  const other = store.add({ pdfName: 'other.pdf', pdf: orchardPdf(true), markdown: 'Other' })
+  assert.equal((await get(url.replace(id, other.id))).status, 404)
+  store.item([id], { action: 'trash' })
+  assert.equal((await get(url)).status, 404)
+})
+
+test('full catalog and tool resolve exact old Markdown and sibling PDF paths without disclosing them', async t => {
+  const dir = fresh(), root = join(dir, 'store'), store = openStore(root)
+  t.after(() => store.close())
+  const pdf = orchardPdf(), id = createHash('sha256').update(pdf).digest('hex')
+  const path = 'D:/old/library/' + id + '/Before.md'
+  store.add({ pdf, pdfName: 'Before.pdf', markdown: 'source', legacyMarkdownKeys: [addressKey(path)] })
+  store.rename(id, 'After', store.get(id).version)
+  const h = await host(dir, root, {})
+  t.after(() => h.close())
+  const list = async (query, extra = '') => (await h.get(API_BASE + '/library?page=1&query=' + encodeURIComponent(query) + extra)).json()
+  for (const query of [path, path.replace('.md', '.PDF').replaceAll('/', '\\')]) {
+    const page = await list(query)
+    assert.equal(page.items[0]?.documentId, id)
+    assert.doesNotMatch(JSON.stringify(page), /legacyMarkdownKeys|old.library|pdfPath|markdownPath/)
+    assert.equal((await h.call('library', { action: 'list', query })).total, 1)
+    assert.equal((await list(query, '&allIds=1&status=read')).total, 0)
+    assert.equal((await h.call('library', { action: 'list', query, injected: true })).total, 0)
+  }
+  assert.equal((await list(path.replace('Before', 'other'))).total, 0)
+  assert.equal((await list('After')).total, 1)
+})
+
+test('autosave preserves catalog pagination even without a queue, real edits still invalidate it', () => {
+  const store = openStore(join(fresh(), 'store'))
+  try {
+    const { id, version } = store.add({ pdfName: 'work.pdf', pdf: orchardPdf(), markdown: 'source', content: [] })
+    const req = { selection: { kind: 'view', name: 'all' }, limit: 1, offset: 0 }
+    const { revision } = store.catalogPage(req)
+    store.savePosition(id, version, { ratio: 0.5, block: 'p1-p1' })
+    assert.equal(store.catalogPage({ ...req, revision }).items[0].item.progress.ratio, 0.5)
+    store.item([id], { action: 'star' })
+    assert.throws(() => store.catalogPage({ ...req, revision }), /conflict/)
+  } finally { store.close() }
+})
+
+test('editable copy registration preserves translation; invalid saves leave the last verified version intact', async () => {
+  const store = openStore(join(fresh(), 'store')), warnings = []
+  const { editableOriginals } = await import('../lib/next-originals.js')
+  const editor = editableOriginals(store, warning => warnings.push(warning))
+  try {
+    const pdf = orchardPdf(), { id, version } = store.add({ pdfName: 'work.pdf', pdf, markdown: 'source', content: [] })
+    const source = store.withReader(id, r => r.sourceChange)
+    const { task } = store.translations.begin('s', [{ id, expected: version, source, total: 1, options: {} }])
+    store.translations.start(task)
+    const path = await editor.open(store.get(id))
+    assert.equal(store.translations.state(task).valid, 1)
+    assert.equal(store.get(id).version, version)
+    store.translations.publish(task, version, { changes: [], count: 1, failed: 0, attempts: 1 })
+    fs.writeFileSync(path, '%PDF-1.7\nnot a document\n%%EOF\n')
+    await editor.close()
+    assert(warnings.length)
+    assert.deepEqual(fs.readFileSync(store.get(id).pdfPath), pdf)
+    assert.match(fs.readFileSync(path, 'utf8'), /not a document/)
+  } finally { await editor.close(); store.close() }
+})
+
+test('editing the working PDF publishes a durable revision without changing the shared import', async () => {
+  const dir = fresh(), root = join(dir,'store'), store = openStore(root)
+  const pdf = orchardPdf(true), updated = orchardPdf(false)
+  const { id, version } = store.add({ pdfName: 'work.pdf', pdf, markdown: 'source', content: [] })
+  const original = store.get(id).pdfPath
+  let path
+  const h = await host(dir, root, {}, { openPdf: async file => { path = file } })
+  try {
+    assert.equal((await h.post('/open-pdf', { documentId: id, version, editable: true })).status, 200)
+    assert.notEqual(path, original)
+    assert.deepEqual(fs.readFileSync(path), pdf)
+    fs.writeFileSync(path, updated)
+  } finally { await h.close() }
+  try {
+    assert.deepEqual(fs.readFileSync(original), pdf)
+    assert.deepEqual(fs.readFileSync(store.get(id).pdfPath), updated)
+    const restored = restoreStore(root, join(dir,'copy'))
+    try { assert.deepEqual(fs.readFileSync(restored.get(id).pdfPath), updated) } finally { restored.close() }
+  } finally { store.close() }
 })
 
 test('open-pdf dispatches only a verified viewer copy and never hands the original to the desktop', async () => {

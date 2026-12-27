@@ -79,14 +79,12 @@ test('新库多页签按资源恢复，单页签复用；隐藏页签不读取�
   await face.openTranslations(A, next, () => false)
   assert.equal(opened.length, 2)
   const render = (visible, navigation, sessionId = 's') => React.render(Panel, { sessionId,
-    useSessions: () => assert.fail('legacy session subscription'), useProjection: () => assert.fail('legacy projection'),
+    useSessions: () => undefined, useProjection: () => undefined,
     useTabInfo: () => ({ tab: { visible, navigation } }) })
   const single = render(true, opened[1].options)
   assert.equal(single.props.target.documentId, B)
   const effects = []
-  let layout
-  React.useLayoutEffect = fn => { layout = fn }
-  React.useEffect = (fn, deps) => { if (deps?.[0] === A || deps?.[1]?.documentId === A) effects.push(fn) }
+  React.useEffect = (fn, deps) => { if (deps?.[0] === A && deps[2]?.documentId === A) effects.push(fn) }
   const resource = { address: opened[0].uri }
   assert.equal(render(false, resource), null)
   assert.deepEqual(effects, [])
@@ -98,13 +96,10 @@ test('新库多页签按资源恢复，单页签复用；隐藏页签不读取�
   await settle()
   assert.deepEqual(calls.filter(call => call.path !== '/settings').map(call => call.path), ['/next-window'])
   const reader = React.render(view.type, view.props)
-  const region = find(reader, n => n.props?.role === 'region')[0]
-  const node = { scrollTop: 100, scrollHeight: 400, clientHeight: 200, getBoundingClientRect: () => ({ top: 0 }),
-    querySelectorAll: () => [{ dataset: { nextBlock: 'b2' }, getBoundingClientRect: () => ({ top: -10, bottom: 10 }) }] }
-  region.props.ref.current = node
+  const region = find(reader, n => n.props?.className === 'paper-reader-layout')[0]
+  const node = { scrollTop: 100, scrollHeight: 800, clientHeight: 200, getBoundingClientRect: () => ({ top: 0 }),
+    querySelectorAll: () => [{ getAttribute: () => 'b2', getBoundingClientRect: () => ({ top: -10, bottom: 10 }) }] }
   node.focus = () => assert.fail('右栏不能抢走焦点')
-  layout()
-  node.scrollTop = 100
   region.props.onScroll({ currentTarget: node })
   assert.equal(render(false, resource), null)
   for (const dispose of cleanup) dispose?.()
