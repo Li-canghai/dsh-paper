@@ -72,6 +72,45 @@ function validFixture(options = {}) {
   return { ...dirs, doc, documents }
 }
 
+test('automatic activation cannot adopt an empty directory claimed during freeze', async () => {
+  const { source } = validFixture()
+  const target = join(source, 'storage-next')
+  await assert.rejects(startActivation({ legacyRoot: source, autoTarget: true, freezeLegacy() {
+    mkdirSync(target)
+    return () => {}
+  } }), { code: 'ACTIVATION_IMPORT_FAILED' })
+  assert.deepEqual(readdirSync(target), [])
+  assert.equal(readActivation(source).legacyAllowed, true)
+})
+
+test('automatic activation reserves fresh runtime children, keeps old files and never adopts occupied targets', async () => {
+  const { source, doc } = validFixture()
+  const keep = join(source, 'storage-next', 'existing')
+  put(keep, 'untouched')
+  const originals = [keep, join(source, 'state.json'), doc.paths.pdf, doc.paths.markdown, doc.paths.reader, doc.paths.translation, doc.paths.discussion]
+  const before = originals.map(path => digest(readFileSync(path)))
+  const options = { legacyRoot: source, autoTarget: true, freezeLegacy: () => () => {} }
+  await assert.rejects(startActivation({ ...options, targetRoot: join(source, 'library') }), { code: 'ACTIVATION_INPUT_INVALID' })
+  await assert.rejects(startActivation({ ...options, freezeLegacy() { throw new Error('busy') } }), /busy/)
+  const failed = readActivation(source)
+  assert.equal(failed.targetRoot, join(source, 'storage-next-2'))
+  assert.equal(failed.legacyAllowed, true)
+  const active = await startActivation(options)
+  assert.equal(active.targetRoot, join(source, 'storage-next-3'))
+  assert.deepEqual(originals.map(path => digest(readFileSync(path))), before)
+  const store = openStore(active.targetRoot, { requireCurrent: true })
+  try {
+    assert.equal(store.search({ query: 'searchable' }).matched, 1)
+    const paper = store.read(doc.id)
+    assert.equal(paper.marks[0].note, 'keep me')
+    assert.equal(paper.threads[0].answer, 'a')
+    assert.equal(paper.translation.blocks[0].zh, '译文')
+    assert.equal(paper.markdown, readFileSync(doc.paths.markdown, 'utf8'))
+    assert.deepEqual(readFileSync(store.get(doc.id).pdfPath), doc.pdf)
+    assert.equal(store.list({ collection: 'c1' }).total, 1)
+  } finally { store.close() }
+})
+
 test('activation migrates task, job, usage and deletion history without replaying requests', async () => {
   const { source, target, doc, documents } = validFixture()
   const job = { id: 'j1', sessionId: 's', status: 'queued', documentId: doc.id, kind: 'translate' }

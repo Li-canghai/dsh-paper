@@ -12,7 +12,17 @@ const textOf = tree => JSON.stringify(tree)
 const buttonNamed = (tree, label) => nodesOf(tree).find(node => node.type === 'button'
   && node.children.filter(Boolean).join('') === label)
 const textInput = tree => nodesOf(tree).find(node => node.type === 'input' && node.props.type === 'text')
-const checkboxInput = tree => nodesOf(tree).find(node => node.type === 'input' && node.props.type === 'checkbox')
+const toggle = tree => nodesOf(tree).find(node => node.props?.role === 'switch')
+async function prepare(React) {
+  await waitFor(() => toggle(React.tree())?.props.disabled === false, '旧库可打开确认')
+  const button = toggle(React.tree())
+  assert.equal(button.props['aria-checked'], 'false')
+  assert.equal(button.props['aria-label'], '新版存储引擎')
+  assert.ok(hasClass(button, 'paper-switch'))
+  assert.equal(textInput(React.tree()), undefined)
+  button.props.onClick()
+  await waitFor(() => buttonNamed(React.tree(), '确认开始迁移')?.props.disabled === false, '确认框出现')
+}
 const settle = async (ms = 0) => {
   if (ms > 0) await new Promise(resolve => setTimeout(resolve, ms))
   for (let index = 0; index < 6; index += 1) await Promise.resolve()
@@ -131,13 +141,13 @@ const RUNNING = {
   targetRoot: 'C:/NewLibrary', status: 'running', retry: { allowed: false, requiresNewTarget: true },
 }
 const ACTIVE = {
-  state: 'active', active: true, legacyAllowed: false, sourceRoot: 'C:/OldLibrary', targetRoot: 'C:/NewLibrary',
+  state: 'active', configPending: false, active: true, legacyAllowed: false, sourceRoot: 'C:/OldLibrary', targetRoot: 'C:/NewLibrary',
   committedAt: '2026-12-26T12:00:05.000Z', attempt: { number: 1, id: 'attempt-1' }, identity: {},
   manifest: { documents: 2, bibliographyOnly: 0, marks: 1, threads: 1, translations: 3, images: 4, emptyMetadata: 0, collections: 1, library: true },
   verification: { documents: 2, indexUpdated: 0, catalogDocuments: 2 },
 }
 
-test('存储迁移卡挂在默认阅读签，API 只暴露约定的 GET 与 targetRoot POST', () => {
+test('阅读签的存储开关由宿主自动确定目标，不提交路径', () => {
   const React = createReactStub()
   const { client } = loadClient(React, createPrimitivesStub())
   const { cards } = mountPaperPanel(client, React)
@@ -152,8 +162,8 @@ test('存储迁移卡挂在默认阅读签，API 只暴露约定的 GET 与 targ
 
   const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
   assert.ok(source.includes("status: () => api('/storage-activation'),"))
-  assert.ok(source.includes("start: targetRoot => api('/storage-activation/start', { method: 'POST', body: JSON.stringify({ targetRoot }) }),"))
-  assert.ok(source.includes('.paper-migration-card'))
+  assert.ok(source.includes("start: () => api('/storage-activation/start', { method: 'POST', body: JSON.stringify({ autoTarget: true }) }),"))
+  assert.ok(!source.includes('.paper-migration-card'))
   assert.equal(client.ACTIVATION_POLL_MS, 1500)
   assert.equal(client.activationReasonText('state.settings'), '旧设置格式或取值不受支持（state.settings）')
   assert.equal(client.activationReasonText('cached-by-backend'), 'cached-by-backend')
@@ -187,18 +197,37 @@ test('已提交但未加载时只能向前重试配置，完成仍由 GET 确认
   assert.match(textOf(React.tree()), /当前已启用新库/)
 })
 
-test('直接打开已加载的新库设置，不重复展示迁移卡或发起迁移', async t => {
+test('等待宿主加载时只轮询，不重试写入或提前打开开关', async t => {
+  const React = createLiveReact(), { client } = loadClient(React, createPrimitivesStub())
+  let loaded = false, writes = 0
+  const api = { status: async () => ({ ...ACTIVE, configPending: !loaded }), retry: async () => { writes++ } }
+  React.mount(client.StorageMigrationCard, { view: 'page', api, pollMs: 5 })
+  t.after(() => React.unmount())
+  await settle()
+  assert.equal(toggle(React.tree()).props['aria-checked'], 'false')
+  assert.equal(toggle(React.tree()).props.disabled, true)
+  loaded = true
+  await waitFor(() => toggle(React.tree()).props['aria-checked'] === 'true', '延迟完成也应自动确认')
+  assert.equal(writes, 0)
+})
+
+test('新库常态只显示已开启的只读开关，独立模式不提供迁移', async t => {
   const React = createLiveReact(), { client } = loadClient(React, createPrimitivesStub())
   t.after(() => React.unmount())
-  for (const status of [{ ...ACTIVE, configPending: false }, { state: 'standalone' }]) {
+  for (const status of [ACTIVE, { state: 'standalone' }]) {
     React.mount(client.StorageMigrationCard, { view: 'page', api: { status: async () => status } })
-    assert.equal(React.tree(), null, '状态加载中不应闪现迁移卡')
-    await settle()
     assert.equal(React.tree(), null)
+    await settle()
+    if (status.state === 'standalone') assert.equal(React.tree(), null)
+    else {
+      assert.equal(toggle(React.tree()).props['aria-checked'], 'true')
+      assert.equal(toggle(React.tree()).props.disabled, true)
+      assert.doesNotMatch(textOf(React.tree()), /迁移清单|新库目录/)
+    }
   }
 })
 
-test('迁移卡披露不迁移的数据，必须显式确认且 POST 说了 active 仍要 GET 确认', async t => {
+test('迁移确认披露不迁移的数据，必须显式确认且 POST 说了 active 仍要 GET 确认', async t => {
   const statusGate = deferred()
   let mode = 'legacy'
   let statusCalls = 0
@@ -211,8 +240,8 @@ test('迁移卡披露不迁移的数据，必须显式确认且 POST 说了 acti
       if (mode === 'running') return Promise.resolve(RUNNING)
       return Promise.resolve(ACTIVE)
     },
-    start(targetRoot) {
-      starts.push(targetRoot)
+    start(...args) {
+      starts.push(args)
       return Promise.resolve(ACTIVE)
     },
   }
@@ -220,9 +249,19 @@ test('迁移卡披露不迁移的数据，必须显式确认且 POST 说了 acti
   const { client } = loadClient(React, createPrimitivesStub())
   React.mount(client.StorageMigrationCard, { view: 'page', api, pollMs: 5 })
   t.after(() => React.unmount())
-  await waitFor(() => textOf(React.tree()).includes('当前仍使用旧存储'), 'legacy 状态应加载')
+  await settle()
   assert.equal(statusCalls, 1)
+  assert.equal(byClass(React.tree(), 'paper-settings-row').length, 1)
+  assert.doesNotMatch(textOf(React.tree()), /新库目录|迁移不可逆|确认开始迁移/)
+  await prepare(React)
+  buttonNamed(React.tree(), '取消').props.onClick()
+  await settle()
+  assert.equal(starts.length, 0)
+  await prepare(React)
   const disclosure = textOf(React.tree())
+  assert.match(disclosure, /迁移不可逆/)
+  assert.match(disclosure, /不会删除旧库/)
+  assert.match(disclosure, /关闭其他/)
   for (const item of ['任务', '解析导出', '术语表', '用量', '回收站记录', 'MinerU 凭据', '缓存', '解析临时产物', '页面图片缓存', '分析下载', '全文索引', '旧 state.json']) {
     assert.ok(disclosure.includes(item), '要披露迁移范围：' + item)
   }
@@ -231,35 +270,23 @@ test('迁移卡披露不迁移的数据，必须显式确认且 POST 说了 acti
   assert.match(disclosure, /CSL 样式和偏好、书目及 HTML\/笔记导出文件随库迁移/)
   assert.match(disclosure, /全文索引重新建立，页面图片缓存按需生成/)
   assert.match(disclosure, /MinerU 凭据保留在原运行目录/)
-  let prepare = buttonNamed(React.tree(), '迁移到新库…')
-  assert.equal(prepare.props.disabled, true, '未填目标目录不能开始')
-  textInput(React.tree()).props.onChange({ target: { value: '  C:/NewLibrary  ' } })
-  await waitFor(() => buttonNamed(React.tree(), '迁移到新库…')?.props.disabled === false, '目标目录录入后可打开确认')
-  prepare = buttonNamed(React.tree(), '迁移到新库…')
-  prepare.props.onClick()
-  await waitFor(() => textOf(React.tree()).includes('迁移不可逆'), '先显示不可逆说明与确认框')
-  let confirm = buttonNamed(React.tree(), '确认开始迁移')
-  assert.ok(confirm)
-  assert.equal(confirm.props.disabled, true, '未勾选确认不能提交')
-  checkboxInput(React.tree()).props.onChange({ target: { checked: true } })
-  await waitFor(() => buttonNamed(React.tree(), '确认开始迁移')?.props.disabled === false, '勾选后可确认')
 
   mode = 'gate'
-  confirm = buttonNamed(React.tree(), '确认开始迁移')
+  const confirm = buttonNamed(React.tree(), '确认开始迁移')
   confirm.props.onClick()
   confirm.props.onClick()
   await waitFor(() => starts.length === 1 && statusCalls >= 2, '确认只 POST 一次并接一次 GET')
   await settle(10)
-  assert.deepEqual(starts, ['C:/NewLibrary'], 'POST 只带 trim 后的 targetRoot')
+  assert.deepEqual(starts, [[]], '客户端不选路径')
   assert.equal(textOf(React.tree()).includes('迁移已完成'), false, 'POST 返回 active 也不能在 GET 确认前显示完成')
-  assert.equal(textInput(React.tree()).props.disabled, true, '核对状态期间禁止重复提交')
+  assert.equal(toggle(React.tree()).props.disabled, true, '核对状态期间禁止重复提交')
 
   mode = 'running'
   statusGate.resolve(RUNNING)
   await waitFor(() => textOf(React.tree()).includes('迁移正在进行中'), 'GET 读到 running 才进入运行态')
   assert.equal(textOf(React.tree()).includes('迁移已完成'), false)
   assert.equal(textInput(React.tree()), undefined, '运行中不再提供重复开始入口')
-  assert.equal(buttonNamed(React.tree(), '迁移到新库…'), undefined)
+  assert.equal(toggle(React.tree()).props.disabled, true)
 
   const beforeActive = statusCalls
   mode = 'active'
@@ -270,7 +297,8 @@ test('迁移卡披露不迁移的数据，必须显式确认且 POST 说了 acti
   assert.ok(doneText.includes('2026-12-26T12:00:05.000Z'))
   assert.ok(doneText.includes('论文 2'))
   assert.equal(textInput(React.tree()), undefined)
-  assert.equal(nodesOf(React.tree()).filter(node => node.type === 'button').length, 0, 'active 不留下迁移或回退按钮')
+  assert.equal(toggle(React.tree()).props.disabled, true)
+  assert.equal(toggle(React.tree()).props['aria-checked'], 'true')
   assert.doesNotMatch(doneText, /回退|还原|撤销|revert|rollback/i, 'active 不显示回退控件或提示')
 })
 
@@ -287,8 +315,8 @@ test('POST 断线进入未决态，不重发而靠 GET 轮询直到 active', asy
       if (mode === 'running') return Promise.resolve(RUNNING)
       return Promise.resolve(ACTIVE)
     },
-    start(targetRoot) {
-      starts.push(targetRoot)
+    start(...args) {
+      starts.push(args)
       return Promise.reject(new TypeError('Failed to fetch'))
     },
   }
@@ -296,20 +324,14 @@ test('POST 断线进入未决态，不重发而靠 GET 轮询直到 active', asy
   const { client } = loadClient(React, createPrimitivesStub())
   React.mount(client.StorageMigrationCard, { view: 'page', api, pollMs: 5 })
   t.after(() => React.unmount())
-  await waitFor(() => buttonNamed(React.tree(), '迁移到新库…')?.props.disabled === true, '初始状态加载')
-  textInput(React.tree()).props.onChange({ target: { value: 'C:/NewLibrary' } })
-  await waitFor(() => buttonNamed(React.tree(), '迁移到新库…')?.props.disabled === false, '输入后可打开确认')
-  buttonNamed(React.tree(), '迁移到新库…').props.onClick()
-  await waitFor(() => checkboxInput(React.tree()) !== undefined, '确认框出现')
-  checkboxInput(React.tree()).props.onChange({ target: { checked: true } })
-  await waitFor(() => buttonNamed(React.tree(), '确认开始迁移')?.props.disabled === false, '勾选后可提交')
+  await prepare(React)
 
   mode = 'gate'
   buttonNamed(React.tree(), '确认开始迁移').props.onClick()
   await waitFor(() => statusCalls >= 2 && textOf(React.tree()).includes('连接中断'), '断线后立刻读 GET 并显示未决')
-  assert.deepEqual(starts, ['C:/NewLibrary'])
+  assert.deepEqual(starts, [[]])
   assert.equal(textOf(React.tree()).includes('迁移已完成'), false)
-  assert.equal(buttonNamed(React.tree(), '迁移到新库…').props.disabled, true, '未决期间不能再发 POST')
+  assert.equal(toggle(React.tree()).props.disabled, true, '未决期间不能再发 POST')
 
   mode = 'running'
   statusGate.resolve(RUNNING)
@@ -322,7 +344,7 @@ test('POST 断线进入未决态，不重发而靠 GET 轮询直到 active', asy
   assert.equal(starts.length, 1)
 })
 
-test('后端阻止原因逐条展示并解除开始入口，改目标后才可重新确认', async t => {
+test('后端阻止原因逐条展示，重试仍需明确确认', async t => {
   let statusCalls = 0
   const starts = []
   const message = 'Legacy storage has excluded persistent data that cannot be migrated'
@@ -331,8 +353,8 @@ test('后端阻止原因逐条展示并解除开始入口，改目标后才可�
       statusCalls += 1
       return Promise.resolve(LEGACY)
     },
-    start(targetRoot) {
-      starts.push(targetRoot)
+    start(...args) {
+      starts.push(args)
       return Promise.reject(Object.assign(new Error(message), {
         body: {
           error: message, code: 'UNSUPPORTED_LEGACY_DATA', state: 'legacy', committed: false,
@@ -345,13 +367,7 @@ test('后端阻止原因逐条展示并解除开始入口，改目标后才可�
   const { client } = loadClient(React, createPrimitivesStub())
   React.mount(client.StorageMigrationCard, { view: 'page', api, pollMs: 5 })
   t.after(() => React.unmount())
-  await waitFor(() => buttonNamed(React.tree(), '迁移到新库…')?.props.disabled === true, '初始状态加载')
-  textInput(React.tree()).props.onChange({ target: { value: 'C:/NewLibrary' } })
-  await waitFor(() => buttonNamed(React.tree(), '迁移到新库…')?.props.disabled === false, '输入后可打开确认')
-  buttonNamed(React.tree(), '迁移到新库…').props.onClick()
-  await waitFor(() => checkboxInput(React.tree()) !== undefined, '确认框出现')
-  checkboxInput(React.tree()).props.onChange({ target: { checked: true } })
-  await waitFor(() => buttonNamed(React.tree(), '确认开始迁移')?.props.disabled === false, '勾选后可提交')
+  await prepare(React)
   buttonNamed(React.tree(), '确认开始迁移').props.onClick()
   await waitFor(() => textOf(React.tree()).includes('旧库中有不能迁移的数据'), '后端拒绝后展示阻止原因')
   await waitFor(() => statusCalls >= 2, '拒绝后同样用 GET 核对状态')
@@ -363,12 +379,9 @@ test('后端阻止原因逐条展示并解除开始入口，改目标后才可�
   assert.ok(blockedText.includes('UNSUPPORTED_LEGACY_DATA'))
   assert.equal(blockedText.includes('迁移已完成'), false)
   assert.equal(starts.length, 1)
-  assert.equal(buttonNamed(React.tree(), '迁移到新库…').props.disabled, true, '未处理阻止时不可重新开始')
-  assert.equal(buttonNamed(React.tree(), '确认开始迁移'), undefined, '确认框关闭，不能重复提交')
-
-  textInput(React.tree()).props.onChange({ target: { value: 'C:/OtherLibrary' } })
-  await waitFor(() => buttonNamed(React.tree(), '迁移到新库…')?.props.disabled === false, '更改目标后需重新走确认')
-  assert.equal(buttonNamed(React.tree(), '确认开始迁移'), undefined, '重新开始前仍需显式确认')
+  assert.equal(buttonNamed(React.tree(), '确认开始迁移'), undefined)
+  await prepare(React)
+  assert.equal(starts.length, 1)
 })
 
 test('后端 retry.allowed=false 的失败态只允许刷新，不显示开始或重试入口', async t => {
@@ -394,12 +407,12 @@ test('后端 retry.allowed=false 的失败态只允许刷新，不显示开始�
   assert.ok(content.includes('后端未允许重试'))
   assert.equal(content.includes('迁移已完成'), false)
   assert.equal(textInput(React.tree()), undefined)
-  assert.equal(buttonNamed(React.tree(), '迁移到新库…'), undefined)
+  assert.equal(toggle(React.tree()).props.disabled, true)
   assert.equal(buttonNamed(React.tree(), '确认开始迁移'), undefined)
   assert.ok(buttonNamed(React.tree(), '刷新状态'))
 })
 
-test('后端允许重试时仍要求新目标，不能复用失败尝试的目标目录', async t => {
+test('后端允许重试时自动换用新目录，需再次确认', async t => {
   const failedRetryable = {
     state: 'importing', active: false, legacyAllowed: false, sourceRoot: 'C:/OldLibrary',
     attempt: { number: 1, id: 'attempt-1', startedAt: '2026-12-26T12:00:00.000Z', targetRoot: 'C:/NewLibrary' },
@@ -412,14 +425,6 @@ test('后端允许重试时仍要求新目标，不能复用失败尝试的目�
   const { client } = loadClient(React, createPrimitivesStub())
   React.mount(client.StorageMigrationCard, { view: 'page', api, pollMs: 5 })
   t.after(() => React.unmount())
-  await waitFor(() => textOf(React.tree()).includes('后端允许重试'), '允许重试的失败态')
-  const input = textInput(React.tree())
-  assert.ok(input, '允许重试时提供新目标输入')
-  assert.equal(buttonNamed(React.tree(), '迁移到新库…').props.disabled, true, '空目标不可开始')
-  input.props.onChange({ target: { value: 'C:/NewLibrary' } })
-  await waitFor(() => textOf(React.tree()).includes('不能复用上次的目标目录'), '旧目标被客户端阻止')
-  assert.equal(buttonNamed(React.tree(), '迁移到新库…').props.disabled, true)
-  textInput(React.tree()).props.onChange({ target: { value: 'C:/NextLibrary' } })
-  await waitFor(() => buttonNamed(React.tree(), '迁移到新库…')?.props.disabled === false, '全新目标才可重新确认')
-  assert.equal(buttonNamed(React.tree(), '确认开始迁移'), undefined, '重新选择后仍要重新确认')
+  await prepare(React)
+  assert.match(textOf(React.tree()), /自动.*新目录/)
 })

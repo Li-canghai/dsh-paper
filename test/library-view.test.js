@@ -320,6 +320,8 @@ async function openLibrary(t, { items = [entry(A)], documents = [paper(A)], desi
     // 筛选按**请求里的参数**做，与宿主的 SQL 同口径：面板现在发出筛选、自己不筛，
     // 桩若无视参数就会让「筛选后列表变短」的用例看着通过。
     '/next-window': (_, query) => nextWindow?.(query) ?? {},
+    '/next-list': (_, params) => ({ items: [{ documentId: A, blockId: 'search-match', title: 'Match', snippet: 'orchard ' + params.get('offset') }],
+      offset: Number(params.get('offset')), query: params.get('query'), limit: 32, total: 33 }),
     '/library': (body, query) => {
       const filtered = filterLibrary(items, query, extra.library)
       const base = libraryBody(filtered, extra)
@@ -564,11 +566,12 @@ test('新库主栏共用三栏、右键菜单与集合详情；打开和返回�
   const row = { ...entry(A, { progress: { block: 'p1-p2', ratio: 0.4 } }), readable: true, collectionIds: ['stats'] }
   const library = { ...CATEGORY_LIBRARY, collections: [{ id: 'stats', name: '统计', parentId: null }] }
   const { render, calls, opened } = await openLibrary(t, { items: [row], extra: { library, storageNext: true } })
-  const view = () => findNodes(render(), node => typeof node.props?.onExit === 'function')[0]
+  const view = () => byLabel(render(), '全文搜索结果')
   libRows(render())[0].props.onClick()
   assert.ok(byLabel(render(), '移出集合 统计'))
   libRows(render())[0].props.onContextMenu({ preventDefault() {}, stopPropagation() {}, clientX: 5, clientY: 5 })
   assert.ok(byText(openMenu(render()), '星标'))
+  assert.equal(byText(openMenu(render()), '编辑原 PDF'), undefined)
   await libRows(render())[0].props.onDoubleClick()
   await settle()
   assert.deepEqual(opened, [{ kind: 'dsh-paper' }, { track: true, fullscreen: false }])
@@ -578,10 +581,27 @@ test('新库主栏共用三栏、右键菜单与集合详情；打开和返回�
   assert.ok(byLabel(render(), '移出集合 统计'))
   assert.equal(byText(render(), '全文搜索'), undefined)
   byText(render(), '添加论文').props.onClick()
-  byText(openMenu(render()), '全文搜索').props.onClick()
-  assert.equal(view().props.target.query, '')
-  const hit = await view().props.onOpen(A, 'search-match')
+  assert.equal(byText(openMenu(render()), '全文搜索'), undefined)
+  const field = () => byLabel(render(), '搜索论文')
+  const enter = isComposing => field().props.onKeyDown({ key: 'Enter', isComposing, preventDefault() {} })
+  field().props.onChange({ target: { value: ' orchard ' } })
+  enter(true)
+  assert.equal(calls.some(c => c.path === '/next-list'), false)
+  enter(false)
+  await settle()
+  assert.ok(byClass(render(), 'paper-lib-side'))
+  const results = () => byLabel(render(), '全文搜索结果')
+  assert.ok(byClass(render(), 'paper-lib-list'))
+  assert.ok(results())
+  assert.equal(new URLSearchParams(calls.find(c => c.path === '/next-list').query).get('query'), 'orchard')
+  await byText(results(), '下一页').props.onClick()
+  await settle()
+  assert.match(textOf(results()), /orchard 32/)
+  const hit = await byLabel(results(), '打开命中段落 search-match · Match').props.onClick()
   assert.equal(hit.block, 'search-match')
+  byText(results(), '关闭').props.onClick()
+  assert.equal(results(), undefined)
+  assert.equal(field().props.value, ' orchard ')
 })
 
 async function openWindowTab(React, client, block) {
@@ -608,6 +628,7 @@ test('新库阅读器在同一窗口切换五种视图、修改排版和编辑�
   choose('双语'); assert.deepEqual(body(), ['Source text', '翻译结果'])
   choose('原文'); assert.deepEqual(body(), ['Source text'])
   choose('译文'); assert.deepEqual(body(), ['翻译结果'])
+  assert.equal(byText(byClass(read(), 'paper-reader-layout'), '原文'), undefined)
   assert.ok(byClass(read(), 'paper-type-row-holder'))
   choose('笔记'); assert.equal(byLabel(read(), 'text 的笔记').props.value, '批注')
   choose('PDF'); byLabel(read(), '放大 PDF').props.onClick()
@@ -1145,8 +1166,16 @@ test('新库详情无需内部路径即可按编号和版本打开 PDF，纯书�
   button().props.onClick()
   await settle()
   assert.deepEqual(calls.find(c => c.path === '/open-pdf')?.body, { documentId: A, version: 19 })
+  const files = byClass(render(), 'paper-detail-files')
+  assert.match(textOf(files), new RegExp('paper://' + A + '/original.pdf'))
+  assert.match(textOf(files), new RegExp('paper://' + A + '/source.md'))
+  byText(files, '编辑原 PDF').props.onClick()
+  await settle()
+  assert.deepEqual(calls.filter(c => c.path === '/open-pdf').at(-1).body, { documentId: A, version: 19, editable: true })
   libRows(render())[1].props.onClick()
   assert.equal(button().props.disabled, true)
+  assert.equal(byText(render(), '编辑原 PDF'), undefined)
+  assert.doesNotMatch(textOf(byClass(render(), 'paper-detail-files')), /paper:\/\//)
 })
 
 test('新库主栏按书目重命名和标题失焦均传条目版本，编辑时预填库内显示名', async t => {

@@ -672,7 +672,7 @@ test('full catalog and tool resolve exact old Markdown and sibling PDF paths wit
   const h = await host(dir, root, {})
   t.after(() => h.close())
   const list = async (query, extra = '') => (await h.get(API_BASE + '/library?page=1&query=' + encodeURIComponent(query) + extra)).json()
-  for (const query of [path, path.replace('.md', '.PDF').replaceAll('/', '\\')]) {
+  for (const query of ['paper://' + id + '/source.md', 'paper://' + id + '/original.pdf', path, path.replace('.md', '.PDF').replaceAll('/', '\\')]) {
     const page = await list(query)
     assert.equal(page.items[0]?.documentId, id)
     assert.doesNotMatch(JSON.stringify(page), /legacyMarkdownKeys|old.library|pdfPath|markdownPath/)
@@ -680,6 +680,7 @@ test('full catalog and tool resolve exact old Markdown and sibling PDF paths wit
     assert.equal((await list(query, '&allIds=1&status=read')).total, 0)
     assert.equal((await h.call('library', { action: 'list', query, injected: true })).total, 0)
   }
+  assert.equal((await list('paper://' + id + '/other.md')).total, 0)
   assert.equal((await list(path.replace('Before', 'other'))).total, 0)
   assert.equal((await list('After')).total, 1)
 })

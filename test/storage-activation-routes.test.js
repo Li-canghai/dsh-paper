@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { API_BASE, apply } from '../lib/index.js'
 import { PaperRepository } from '../lib/storage.js'
-import { readActivation, startActivation } from '../lib/next-activation.js'
+import { readActivation } from '../lib/next-activation.js'
 
 // Activation owns persistent records. Keep each synthetic library in a separate workspace batch.
 function fresh() {
@@ -80,13 +80,26 @@ test('successful activation verifies the new library before requesting the one-w
   assert.equal((await api.get('/storage-activation')).body.state, 'active')
 })
 
-test('an active binding refuses legacy mode and a mismatched or non-full new mode', async t => {
+test('automatic activation in the default runtime requires an exact active binding for full mode', async t => {
   const root = fresh()
   const runtime = join(root, 'runtime')
   await mkdir(runtime)
   await writeFile(join(runtime, 'state.json'), JSON.stringify({ version: 3, documents: {} }))
-  const activeTarget = join(root, 'active-target')
-  await startActivation({ legacyRoot: runtime, targetRoot: activeTarget, freezeLegacy: () => () => {} })
+  const activeTarget = join(runtime, 'storage-next')
+  const config = { runtimeDir: runtime, storageNextDir: activeTarget, storageNextFull: true }
+  await assert.rejects(apply({}, config), /分离|绑定/)
+  let saved
+  const api = host({ runtimeDir: runtime }, { async edit(_, change) { saved = change({ storageNextReader: false, keep: true }) } })
+  const start = body => api.post('/storage-activation/start', body)
+  assert.equal((await start({})).status, 400)
+  assert.equal((await start({ autoTarget: true, targetRoot: activeTarget })).status, 400)
+  assert.equal((await start({ targetRoot: activeTarget })).status, 409)
+  const result = await start({ autoTarget: true })
+  assert.equal(result.status, 200, JSON.stringify(result.body))
+  assert.equal(saved.storageNextDir, activeTarget)
+  assert.equal(saved.storageNextFull, true)
+  assert.notEqual(saved.storageNextReader, false)
+  assert.equal(saved.keep, true)
   assert.equal(readActivation(runtime).state, 'active')
   const legacyAttempt = host({ runtimeDir: runtime })
   assert.equal(legacyAttempt.routes.has(API_BASE + '/state'), false)
@@ -101,7 +114,7 @@ test('an active binding refuses legacy mode and a mismatched or non-full new mod
     fiber: { entry: {} }, effect: setup => { dispose = setup() }, on() {}, inject(names, callback) {
     if (names.includes('connection')) callback({ connection: { fetch: { register(route) { routes.set(route.path, route) } } } })
     if (names.includes('tools')) callback({ tools: { register() {} } })
-  } }, { runtimeDir: runtime, storageNextDir: activeTarget, storageNextFull: true, sdkParse: async () => { throw new Error('must not parse') } })
+  } }, { runtimeDir: runtime, ...saved, sdkParse: async () => { throw new Error('must not parse') } })
   t.after(() => dispose())
   const path = API_BASE + '/storage-activation', base = 'http://localhost' + path
   const status = await routes.get(path).fetch(new Request(base))
