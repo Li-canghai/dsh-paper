@@ -124,7 +124,7 @@ test('apply → job → SDK ZIP → read/search/annotate → reparse from immuta
     assert.equal(input.model, 'vlm')
     assert.deepEqual(fs.readFileSync(input.pdfPath), fs.readFileSync(source))
     assert.notEqual(input.pdfPath, source)
-    calls.push(input)
+    calls.push({ ...input, pdfBytes: fs.readFileSync(input.pdfPath) })
     if (calls.length > 1) return sdkResult(input, 'Replacement paragraph')
     const archive_path = join(input.outputDir, 'result.zip')
     const rows = [{ type: 'text', text_level: 1, text: '1 Methods', page_idx: 0 },
@@ -160,7 +160,8 @@ test('apply → job → SDK ZIP → read/search/annotate → reparse from immuta
     const end = await h.jobs.get(again.jobId).done
     assert.equal(end.status, 'completed')
     assert.deepEqual(JSON.parse(end.result), { taskId, documentId: id })
-    assert.equal(calls[1].pdfPath, calls[0].pdfPath)
+    assert.notEqual(calls[1].pdfPath, calls[0].pdfPath)
+    assert.deepEqual(calls[1].pdfBytes, calls[0].pdfBytes)
     assert.notEqual(calls[1].outputDir, calls[0].outputDir)
     assert.equal(h.progress.length, 2)
     assert.equal((await h.call({ action: 'search', query: 'Retrieval' }, {}, 'read')).total, 0)

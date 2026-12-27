@@ -168,6 +168,67 @@ test('search jumps by persisted ID after insertion; retired anchors do not silen
   assert.equal(nav.current().pages[0].blocks[0].id, 'p1-p1')
 })
 
+test('search returns to results with progress only for the current snapshot; late opens are ignored', async t => {
+  const { store, api } = await view(t)
+  const { id, version } = store.add(longPaper(100))
+  const nav = createNextNavigation(api, {}, () => {})
+  await nav.list('记忆')
+  const hit = nav.current().list.items[3]
+  const writes = [], save = (progress, back) => writes.push({ progress, back })
+  await nav.select(hit, async (documentId, block) => {
+    assert.equal(documentId, id)
+    assert.equal(block, hit.blockId)
+    return true
+  })
+  const page = nav.current().pages[0]
+  nav.leave(page.blocks[1].id, true, save)
+  assert.deepEqual(writes[0], { back: true, progress: { documentId: id, block: page.blocks[1].id, version, ratio: (page.offset + 2) / page.total } })
+  assert.equal(nav.current().list.query, '记忆')
+  assert.equal(nav.current().pages.length, 0)
+  await nav.select(hit)
+  store.edit(id, version, { marks: [] })
+  await nav.check()
+  nav.leave(hit.blockId, true, save)
+  assert.equal(writes[1].progress, null)
+  let finish
+  const late = nav.select(hit, () => new Promise(resolve => { finish = resolve }))
+  await nav.list('another')
+  finish(true); await late
+  assert.equal(nav.current().pages.length, 0)
+  assert.equal(nav.current().list.query, 'another')
+})
+
+test('background translations pin the probed version, preserve headings and ignore a moved anchor', async () => {
+  const headings = [{ id: 'a', title: 'Methods' }]
+  let version = 1, anchor = 'a', move = false, conflict = false
+  const nav = createNextNavigation(async url => {
+    if (url.startsWith('/next-version')) return { version: ++version, translated: true }
+    const params = new URL(url, 'http://localhost').searchParams
+    if (version > 1) assert.equal(params.get('version'), String(version))
+    if (move) anchor = 'b'
+    if (conflict) throw Object.assign(new Error(), { body: { status: 409 } })
+    const id = params.get('block') || 'a'
+    return { documentId: 'doc', version, blocks: [{ id }], total: 2, offset: Number(id === 'b'),
+      ...(!params.has('version') && { headings }) }
+  }, {}, () => {})
+  await nav.open('doc')
+  move = true
+  await nav.check(() => anchor)
+  assert.equal(nav.current().pages[0].version, 1)
+  assert.equal(nav.current().busy, false)
+  move = false
+  await nav.check(() => anchor)
+  assert.equal(nav.current().pages[0].version, 3)
+  assert.equal(nav.current().pages[0].blocks[0].id, 'b')
+  assert.equal(nav.current().background, true)
+  assert.deepEqual(nav.current().headings, headings)
+  conflict = true
+  await nav.check(() => anchor)
+  assert.equal(nav.current().pages[0].version, 3)
+  assert.equal(nav.current().changed, true)
+  assert.equal(nav.current().error, 409)
+})
+
 test('late search, version probes and completion after leaving a paper cannot replace newer state', async () => {
   const calls = []
   const nav = createNextNavigation((url, options) => new Promise(resolve => calls.push({ url, options, resolve })), {}, () => {})
@@ -177,7 +238,16 @@ test('late search, version probes and completion after leaving a paper cannot re
   calls[0].resolve({ query: 'old' }); await old
   const open = nav.open('a')
   calls[2].resolve({ documentId: 'a', version: 1, blocks: [{ id: 'x' }], total: 2, offset: 0 }); await open
+  const check = nav.check()
+  assert.equal(calls.length, 4)
+  await nav.check()
+  assert.equal(calls.length, 4)
+  nav.stop()
+  assert.equal(calls[3].options.signal.aborted, true)
+  calls.pop().resolve({ version: 2, translated: true })
+  await check
   const pending = nav.check(), scroll = nav.extend(1)
+  assert.equal(calls[3].options.signal.aborted, true)
   nav.back()
   calls[3].resolve({ version: 2 }); await pending
   calls[4].resolve({ version: 2 }); await scroll

@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { openStore, restoreStore } from '../lib/next-store.js'
 import { manage } from '../scripts/storage-next.mjs'
+import { references } from '../scripts/next-references.mjs'
 import { scanMatches, pageOf } from '../lib/search-scan.js'
 
 const base = fileURLToPath(new URL('../.tmp/', import.meta.url))
@@ -19,6 +20,80 @@ function paper(n) {
     item: { tags: ['tag' + n] }, images: [{ name: 'images/x.png', bytes: Buffer.from([255,216,255,1]) }],
     translation: { blocks: [{ id: 'p1-p1', zh: '旧译文' }] } }
 }
+
+test('purge removes current references and postings, keeps shared objects and survives a pre-purge snapshot', () => {
+  const root = temp(), a = openStore(root), b = openStore(root)
+  const keep = a.add(paper(1)).id, id = a.add(paper(2)).id
+  const file = id + '.html', notes = id + '.notes.md'
+  try {
+    a.setLibrary({ collections: [{ id: 'g', name: 'Group', parentId: null, documentIds: [id, keep] }] })
+    const library = b.library()
+    a.edit(id, a.get(id).version, { marks: [{ id: 'old' }], threads: [{ id: 'thread' }], translations: [{ id: 'p1-p1', zh: 'edited' }] })
+    a.select('s', [id, keep].map(id => ({ id, expected: a.get(id).version })), true)
+    a.delivered('s', [id, keep], [])
+    const session = b.session('s')
+    a.artifacts.put(file, Buffer.from('download'))
+    mkdirSync(join(root, 'exports'))
+    writeFileSync(join(root, 'exports', notes), 'earlier', { flag: 'wx' })
+    assert.equal(a.artifacts.get(notes).toString(), 'earlier')
+    assert.equal(b.search({ query: 'memory' }).matched, 2)
+    a.item([id], { action: 'trash' })
+    a.snapshot()
+    const version = b.get(id).version
+    a.purge(id, version)
+    assert.throws(() => b.setLibrary(library), /conflict/)
+    assert.throws(() => b.detach('s', [keep], session.version), /conflict/)
+    assert.deepEqual(b.session('s').value, { desired: [keep], documentIds: [keep], delivered: [keep], deliveredUnavailable: [] })
+    assert.deepEqual(b.library().collections[0].documentIds, [keep])
+    assert.equal(b.search({ query: 'memory' }).matched, 1)
+    assert.equal(b.sync(), 0)
+    assert.equal(b.search({ query: 'networks' }).matched, 0)
+    assert.equal(b.artifacts.get(file), undefined)
+    assert.equal(b.artifacts.get(notes), undefined)
+    assert.equal(b.image(keep, 'images/x.png').format, 'jpeg')
+    assert.equal(b.verify().documents, 1)
+  } finally { a.close(); b.close() }
+  const report = references(root)
+  assert.equal(report.groups.historyOnly.files, 3)
+  assert.equal(report.groups.unresolved.files, 0)
+  const copy = restoreStore(root, join(temp(), 'copy'))
+  try {
+    assert.equal(copy.get(id), null)
+    assert.equal(copy.artifacts.get(notes), undefined)
+    assert.equal(copy.artifacts.get(file), undefined)
+    assert.deepEqual(copy.selected('s'), [keep])
+    assert.equal(copy.search({ query: 'memory' }).matched, 1)
+    assert.equal(copy.image(keep, 'images/x.png').format, 'jpeg')
+    copy.item([keep], { action: 'trash' })
+    copy.purge(keep)
+    assert.equal(copy.search({ query: 'memory' }).matched, 0)
+    copy.add(paper(2))
+    assert.equal(copy.read(id).translation.blocks[0].zh, '旧译文')
+    assert.deepEqual(copy.read(id).marks, [])
+    assert.deepEqual(copy.read(id).threads, [])
+    assert.equal(copy.artifacts.get(notes), undefined)
+    copy.item([id], { action: 'trash' })
+    copy.purge(id)
+    copy.add(paper(2))
+    assert.equal(copy.search({ query: 'memory' }).matched, 1)
+  } finally { copy.close() }
+})
+
+test('empty trash uses bounded batches and skips later trash or restored items', async () => {
+  const store = openStore(temp())
+  try {
+    const ids = Array.from({ length: 131 }, (_, i) => i.toString(16).padStart(64, '0'))
+    for (const id of ids) store.addBibliography({ id, kind: 'bibliography', pdfName: id })
+    store.item(ids.slice(0, 130), { action: 'trash' })
+    const done = store.emptyTrash()
+    store.item([ids[129]], { action: 'restore' })
+    store.item([ids[130]], { action: 'trash' })
+    assert.equal((await done).purged, 129)
+    assert.equal(store.get(ids[129]).item.trashed, false)
+    assert.equal(store.get(ids[130]).item.trashed, true)
+    assert.equal(store.verify().documents, 2)
+  } finally { store.close() }
+})
 
 test('new store: interleaved readers, scoped search, item transaction, durable CAS and immutable rename', () => {
   const root = temp(), a = openStore(root), b = openStore(root)

@@ -157,6 +157,7 @@ const settingsPages = topParts.find(child => String(child?.props?.className ?? '
 const settingsPage = pageOf(settingsTree)
 const readingCards = settingsPage?.children?.filter(Boolean).map(card => card?.props?.key).join(',')
 const tabNames = () => String(tabListOf(settingsTree)?.children?.filter(Boolean).map(tab => tab.props['data-tab']).join(','))
+const readingCardKeys = settingsPage?.children?.filter(Boolean).map(card => card?.props?.key).join(',')
 if (settingsTree?.props?.className !== 'paper-config'
   || settingsTree?.props?.['data-dsh-paper-config'] !== true
   || topParts.length !== 3
@@ -166,7 +167,8 @@ if (settingsTree?.props?.className !== 'paper-config'
   || tabNames() !== 'reading,parse,translate'
   || settingsPage?.props?.key !== 'reading'
   || settingsPage?.props?.role !== 'tabpanel'
-  || readingCards !== 'reader-scheme,reader') {
+  || readingCards !== 'reader-scheme,reader,storage-migration'
+  || readingCardKeys !== 'reader-scheme,reader,storage-migration') {
   throw new Error('paper settings must render the facade card, the three-tab bar and the reading pane')
 }
 // 卡片仍从闭包拿到各自的 api：切到某签再渲染，只取那一签带 api 的卡。

@@ -5,6 +5,7 @@ import { basename, dirname, join } from 'node:path'
 import test from 'node:test'
 import { importLegacy, importLegacyBatched } from '../lib/next-import.js'
 import { initializeStore, openStore, restoreStore } from '../lib/next-store.js'
+import { createNextTools } from '../lib/next-tools.js'
 import { manage } from '../scripts/storage-next.mjs'
 import { normalizeItem, normalizeLibrary } from '../lib/library.js'
 import { storePathsOf } from '../lib/store-paths.js'
@@ -117,8 +118,49 @@ test('legacy: actual hot + archive overlap and cold-only paper, original bytes a
     assert.deepEqual(reopened.image(hot.id, 'fig/a b.jpg').bytes, image)
     assert.equal(reopened.search({ query: '仅在译文中' }).matched, 0)
     assert.equal(reopened.search({ query: '原文', collection: 'c' }).matched, 1)
+    reopened.snapshot()
+    reopened.rename(hot.id, '改过的名字.pdf', row.version)
+    const copy = restoreStore(target, join(dirname(target), 'restored'))
+    try {
+      const tools = Object.fromEntries(createNextTools({ ...copy, all() { throw new Error('unexpected full scan') } }).map(t => [t.name, t]))
+      const paper = hot.paths.markdown.replaceAll('\\', '/')
+      const viaOld = await tools.Paper_read.execute({ action: 'meta', paper })
+      assert.ok(viaOld.ok, viaOld.notice)
+      assert.equal(viaOld.paper.documentId, hot.id)
+      assert.equal(viaOld.paper.paper, '改过的名字.pdf')
+      assert.equal(viaOld.paper.markdownPath, undefined)
+      assert.equal((await tools.Paper_library.execute({ action: 'get', paper })).papers[0].documentId, hot.id)
+      assert.equal((await tools.Paper_read.execute({ action: 'meta', paper: paper + '.wrong.md' })).ok, false)
+      assert.equal(copy.catalogPage({}).items[0].legacyMarkdownKeys, undefined)
+      const after = copy.read(hot.id)
+      assert.deepEqual([after.markdown, after.translation, after.marks, after.threads], [markdown, translation, marks, threads])
+      assert.deepEqual(copy.image(hot.id, 'fig/a b.jpg').bytes, image)
+      assert.deepEqual(readFileSync(copy.get(hot.id).pdfPath), hot.pdf)
+    } finally { copy.close() }
     assert.deepEqual(snapshot(source), before)
   } finally { reopened.close() }
+})
+
+test('cold bibliography without any PDF migrates and restores without a fake blob or search hit', async () => {
+  const { source, target } = fixture()
+  const id = digest('citation'), record = { id, kind: 'bibliography', pdfName: '书目 - ' + id.slice(0, 12),
+    pdfPath: '', title: 'No PDF', csl: { type: 'book', title: 'No PDF' } }
+  await new PaperRepository(source).writeArchivedDocument(record)
+  put(storePathsOf(source, record).item, normalizeItem({ tags: ['reading'] }))
+  put(join(source, 'library.json'), normalizeLibrary({ collections: [{ id: 'group', name: 'Group', parentId: null, documentIds: [id] }] }))
+  const before = snapshot(source), report = await initializeStore(target, store => importLegacyBatched(source, store))
+  assert.deepEqual(snapshot(source), before)
+  assert.equal(report.bibliographyOnly, 1)
+  assert.equal(manage(['references', target]).groups.live.files, 0)
+  const copy = restoreStore(target, join(dirname(target), 'copy'))
+  try {
+    assert.equal(copy.get(id).pdfPath, '')
+    assert.equal(copy.read(id), null)
+    assert.equal(copy.list({ tag: 'reading', collection: 'Group' }).total, 1)
+    assert.deepEqual(copy.get(id).csl, record.csl)
+    assert.equal(copy.search({ query: 'No PDF' }).matched, 0)
+    assert.equal(copy.verify().documents, 1)
+  } finally { copy.close() }
 })
 
 test('legacy: reject corruption and ambiguity before first add, including a bad last paper', () => {

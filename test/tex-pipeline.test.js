@@ -75,6 +75,66 @@ const PARAGRAPHS = [
   'the twelfth paragraph concludes the paper and future work',
 ]
 
+test('next parser: optional source figures survive recovery, degradation never repeats the SDK', async () => {
+  const { mkdir, mkdtemp, realpath, readdir } = await import('node:fs/promises')
+  const { join } = await import('node:path')
+  const { createNextMineru } = await import('../lib/next-mineru.js')
+  const { openStore, restoreStore } = await import('../lib/next-store.js')
+  const tmp = join(import.meta.dirname, '..', '.tmp')
+  await mkdir(tmp, { recursive: true })
+  assert.equal(await realpath(tmp), tmp)
+  const base = await mkdtemp(join(tmp, 'next-tex-')), root = join(base, 'store'), scratchRoot = join(base, 'scratch')
+  const body = PARAGRAPHS.map(text => text + '。').join(NL + NL) + NL + NL +
+    [B + 'begin{figure}', B + 'includegraphics{arch.png}', B + 'caption{System}', B + 'end{figure}'].join(NL)
+  const image = Buffer.from([255, 216, 255, 1])
+  const rows = PARAGRAPHS.map((text, i) => ({ type: 'text', text: text + ' (OCR)', page_idx: 0, bbox: linesOf(PARAGRAPHS)[i].bbox }))
+  const calls = [], urls = [], abort = new AbortController()
+  let firstPages = 0, mode = 'ready'
+  const parser = createNextMineru(root, { sdkConfig: () => undefined,
+    async sdkParse({ outputDir }) {
+      calls.push(outputDir)
+      const extract_path = join(outputDir, 'full.md'), content_list_path = join(outputDir, 'content_list.json')
+      await writeFile(extract_path, rows.map(row => row.text).join(NL + NL), { flag: 'wx' })
+      await writeFile(content_list_path, JSON.stringify(rows), { flag: 'wx' })
+      return { status: 'success', extract_path, content_list_path }
+    },
+    pageLines: async () => { firstPages++; return [{ page: 1, text: 'arXiv:2401.04088v2' }] },
+    documentLines: async () => linesOf(PARAGRAPHS),
+    async fetch(url) {
+      urls.push(url)
+      if (mode === 'abort') abort.abort()
+      if (mode !== 'ready') return { status: 404, ok: false }
+      return eprint([['main.tex', mainFile(body)], ['arch.png', image]])()
+    },
+  })
+  const pdf = Buffer.from('fixture'), settings = { texSourceEnabled: true }
+  assert.deepEqual((await parser({ pdf, scratchRoot })).contentList, rows)
+  assert.equal(firstPages, 0)
+  assert.equal(urls.length, 0)
+  const store = openStore(root)
+  let id, name
+  try {
+    const doc = await store.parse({ pdf, pdfName: 'one.pdf' }, input => parser({ ...input, settings, scratchRoot }))
+    id = doc.id
+    const content = store.read(id).content
+    assert.ok(!content[0].text.includes('OCR'))
+    name = content.find(row => row.type === 'image')?.img_path
+    assert.match(name, /^texfig-[a-f0-9]{12}\.png$/)
+    assert.match(urls[0], /2401\.04088v2$/)
+  } finally { store.close() }
+  const copy = restoreStore(root, join(base, 'copy'))
+  try { assert.deepEqual(copy.image(id, name).bytes, image) } finally { copy.close() }
+  mode = 'missing'
+  const declared = { pdf, scratchRoot, settings, arxivId: '2401.04088v3' }
+  assert.deepEqual((await parser(declared)).contentList, rows)
+  assert.match(urls[1], /2401\.04088v3$/)
+  assert.equal(firstPages, 1)
+  mode = 'abort'
+  await assert.rejects(parser({ ...declared, signal: abort.signal }), { name: 'AbortError' })
+  assert.equal(calls.length, 4)
+  assert.deepEqual(await readdir(scratchRoot), [])
+})
+
 test('buildTexContentList：非 arXiv 来源直接 skipped，不发任何请求', async () => {
   let calls = 0
   const result = await buildTexContentList({

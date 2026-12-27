@@ -10,6 +10,7 @@ function category(path) {
   if (/^(?:db\/(?:main|recovery)|search)\.sqlite-(?:wal|shm|journal)$/.test(path)) return 'sidecars'
   if (/^packs\/[0-9a-f]{64}\.pack$/.test(path)) return 'packs'
   if (/^blobs\/[0-9a-f]{2}\/[0-9a-f]{64}\.pdf$/.test(path)) return 'pdf'
+  if (/^blobs\/[0-9a-f]{2}\/[0-9a-f]{64}\.attachment$/.test(path)) return 'attachments'
   if (/^blobs\/[0-9a-f]{2}\/[0-9a-f]{64}\.(?:jpeg|png|webp|unknown)$/.test(path)) return 'images'
   if (path.startsWith('sdk-output/')) {
     if (path.endsWith('/result.zip')) return 'sdkZip'
@@ -27,7 +28,7 @@ export function capacity(root, onFile) {
   const marker = join(root, 'storage-format')
   const info = lstatSync(marker)
   if (!info.isFile() || info.nlink !== 1) throw new Error('Expected unlinked regular marker')
-  if (info.size > 32 || !/^dsh-paper-next\/[1-5]$/.test(readFileSync(marker, 'utf8'))) {
+  if (info.size > 32 || !/^dsh-paper-next\/[1-6]$/.test(readFileSync(marker, 'utf8'))) {
     throw new Error('Expected storage-next library')
   }
   const report = { files: 0, bytes: 0, sdkBytes: 0, categories: {} }

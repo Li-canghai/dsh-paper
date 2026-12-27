@@ -289,7 +289,7 @@ const libPosts = calls => calls.filter(call => call.path === '/library' && call.
  * 首次加载走 `client.loadLibraryView()` —— 它与生产里那条挂载 effect 是**同一个入口**
  * （替身不跑 effect，见 D97），不为测试另开一扇门。
  */
-async function openLibrary(t, { items = [entry(A)], documents = [paper(A)], desired = [], extra = {}, paths = [], translationQueue = null, translationPaused = false, blocked = 0, parseQueue = { pending: 0, running: 0 }, parseProgress, jobs = [], stateSequence = null, translate = null, translateBatch = null, translateRetry = null, rename = null, metadata = null } = {}) {
+async function openLibrary(t, { items = [entry(A)], documents = [paper(A)], desired = [], extra = {}, paths = [], translationQueue = null, translationPaused = false, blocked = 0, parseQueue = { pending: 0, running: 0 }, parseProgress, jobs = [], stateSequence = null, translate = null, translateBatch = null, translateRetry = null, rename = null, metadata = null, batchPage = null, nextWindow = null } = {}) {
   const React = createReactStub()
   // 带 ResizeObserver 时 useReaderWidth 不挂 window.resize 兜底，所以这里不必给 addEventListener 桩。
   const { client } = loadClient(React)
@@ -318,10 +318,11 @@ async function openLibrary(t, { items = [entry(A)], documents = [paper(A)], desi
     // 宿主按 ?sessionId= 把注入集合附在库响应上（主栏批量条的注入按钮读它）。
     // 筛选按**请求里的参数**做，与宿主的 SQL 同口径：面板现在发出筛选、自己不筛，
     // 桩若无视参数就会让「筛选后列表变短」的用例看着通过。
+    '/next-window': (_, query) => nextWindow?.(query) ?? {},
     '/library': (body, query) => {
       const filtered = filterLibrary(items, query, extra.library)
       const base = libraryBody(filtered, extra)
-      if (query?.get('allIds') === '1') return { ...base, injectedIds: desired }
+      if (query?.get('allIds') === '1') return batchPage ? batchPage(query) : { ...base, injectedIds: desired }
       const limit = Number(query?.get('limit') ?? 50) || 50
       const offset = Number(query?.get('offset') ?? 0) || 0
       return { ...base, items: filtered.slice(offset, offset + limit), injectedIds: desired }
@@ -543,6 +544,71 @@ test('中栏搜索过滤；排序切换发给宿主', async t => {
   chooseSelect(render, '文献库排序', '标题')
   await settle()
   assert.deepEqual(libPosts(calls).at(-1).body, { action: 'sort', sort: 'title' })
+})
+
+test('新库批量分页固定版本，后页失效时不发出部分补全', async t => {
+  const { render, calls } = await openLibrary(t, { items: [entry(A), entry(B)], extra: { storageNext: true },
+    batchPage: q => q.has('offset') ? { storageNext: true, revision: 4, items: [entry(B)], total: 2 }
+      : { storageNext: true, revision: 3, items: [entry(A)], total: 2 } })
+  byText(render(), '补全书目').props.onClick()
+  await settle()
+  const pages = calls.filter(c => c.path === '/library' && c.query.includes('allIds=1'))
+  assert.equal(pages.length, 2)
+  assert.equal(new URLSearchParams(pages[1].query).get('revision'), '3')
+  assert.equal(calls.some(c => c.path === '/metadata'), false)
+  assert.match(textOf(render()), /批量范围已改变/)
+})
+
+test('新库主栏共用三栏、右键菜单与集合详情；打开和返回按窗口锚点写回', async t => {
+  const row = { ...entry(A, { progress: { block: 'p1-p2', ratio: 0.4 } }), readable: true, collectionIds: ['stats'] }
+  const library = { ...CATEGORY_LIBRARY, collections: [{ id: 'stats', name: '统计', parentId: null }] }
+  const { render, calls, opened } = await openLibrary(t, { items: [row], extra: { library, storageNext: true } })
+  const view = () => findNodes(render(), node => typeof node.props?.onExit === 'function')[0]
+  libRows(render())[0].props.onClick()
+  assert.ok(byLabel(render(), '移出集合 统计'))
+  libRows(render())[0].props.onContextMenu({ preventDefault() {}, stopPropagation() {}, clientX: 5, clientY: 5 })
+  assert.ok(byText(openMenu(render()), '星标'))
+  await libRows(render())[0].props.onDoubleClick()
+  await settle()
+  assert.deepEqual(opened, [{ kind: 'dsh-paper' }, { track: true, fullscreen: false }])
+  assert.equal(view().props.target.block, 'p1-p2')
+  assert.equal(libPosts(calls).at(-1).body.action, 'opened')
+  await view().props.onExit({ documentId: A, version: 3, ratio: 0.5, block: 'p1-p3' })
+  assert.equal(libPosts(calls).at(-1).body.block, 'p1-p3')
+  assert.equal(view(), undefined)
+  assert.ok(byLabel(render(), '移出集合 统计'))
+  byText(render(), '全文搜索').props.onClick()
+  assert.equal(view().props.target.query, '')
+  const hit = await view().props.onOpen(A, 'search-match')
+  assert.equal(hit.block, 'search-match')
+})
+
+test('新库主栏旧定位失效时保留返回和从头打开，不显示空搜索列表或再次触发翻译', async t => {
+  const row = { ...entry(A, { progress: { block: 'retired', ratio: 0.4 } }), readable: true }
+  const { React, render, calls } = await openLibrary(t, { items: [row], extra: { storageNext: true },
+    nextWindow: params => params.has('block') ? { __status: 416, status: 416 }
+      : { documentId: A, version: 8, total: 1, offset: 0, blocks: [{ id: 'current', sourceText: 'new text' }], headings: [], marks: [], threads: [] } })
+  await libRows(render())[0].props.onDoubleClick()
+  await settle()
+  const view = findNodes(render(), node => typeof node.props?.onExit === 'function')[0]
+  const before = calls.length
+  const read = () => React.render(view.type, view.props)
+  let open
+  React.useLayoutEffect = () => {}
+  React.useEffect = (fn, deps) => { if (deps?.[1] === view.props.target) open = fn }
+  read()
+  const dispose = open()
+  await settle()
+  const failure = read()
+  assert.ok(byText(failure, '返回文献库'))
+  assert.match(textOf(failure), /原定位已失效/)
+  assert.doesNotMatch(textOf(failure), /此页暂无论文/)
+  await byText(failure, '从头打开').props.onClick()
+  assert.match(textOf(read()), /new text/)
+  assert.deepEqual(calls.slice(before).map(c => [c.path, new URLSearchParams(c.query).get('block')]), [
+    ['/next-window', 'retired'], ['/next-window', null],
+  ])
+  dispose()
 })
 
 test('打开论文进入右侧阅读页，左侧保留文献库与已有选择', async t => {
@@ -1031,6 +1097,50 @@ test('详情栏点标题进入改名:原地展开输入框,预填屏幕上那串
   assert.equal(input.props.value, 'ax.pdf', '预填的是屏幕上那串字，不是另一串')
   assert.equal(byText(byClass(render(), 'paper-lib-side'), '重命名'), undefined, '动作区里那个旧按钮已撤')
   assert.equal(byText(byClass(render(), 'paper-lib-side'), '按文章名重命名') !== undefined, true, '按文章名重命名还在')
+})
+
+test('新库翻译带上可见版本，已经完成时不跟踪空任务，打开正文通知宿主', async t => {
+  const { render, calls } = await openLibrary(t, { items: [{ ...entry(A), version: 27, readable: true }],
+    extra: { storageNext: true }, translate: () => ({ started: false, reason: 'already-translated' }) })
+  libRows(render())[0].props.onClick()
+  byText(byClass(render(), 'paper-lib-side'), '翻译').props.onClick()
+  await settle()
+  assert.deepEqual(calls.find(c => c.path === '/translate').body, { sessionId: 'session-1', documentId: A, version: 27, incremental: true })
+  assert.match(textOf(render()), /所选范围已译完/)
+  await libRows(render())[0].props.onDoubleClick()
+  await settle()
+  assert.ok(calls.some(c => c.path === '/state' && new URLSearchParams(c.query).get('queueOnly') === '1'))
+  assert.deepEqual(calls.filter(c => c.path === '/open').map(c => c.body), [{ sessionId: 'session-1', documentId: A }])
+})
+
+test('新库详情无需内部路径即可按编号和版本打开 PDF，纯书目禁用', async t => {
+  const items = [{ ...entry(A), pdfPath: undefined, version: 19 }, { ...entry(B), kind: 'bibliography', pdfPath: undefined }]
+  const { render, calls } = await openLibrary(t, { items, extra: { storageNext: true } })
+  const button = () => byText(byClass(render(), 'paper-lib-side'), '打开原 PDF')
+  libRows(render())[0].props.onClick()
+  assert.equal(button().props.disabled, false)
+  button().props.onClick()
+  await settle()
+  assert.deepEqual(calls.find(c => c.path === '/open-pdf')?.body, { documentId: A, version: 19 })
+  libRows(render())[1].props.onClick()
+  assert.equal(button().props.disabled, true)
+})
+
+test('新库主栏按书目重命名和标题失焦均传条目版本，编辑时预填库内显示名', async t => {
+  const row = { ...entry(A), title: 'Citable', displayTitle: 'Label', version: 19 }
+  const { render, calls } = await openLibrary(t, { items: [row], extra: { storageNext: true } })
+  libRows(render())[0].props.onClick()
+  assert.equal(byClass(render(), 'paper-detail-title-text').children[0], 'Label')
+  byClass(render(), 'paper-detail-title').props.onClick()
+  assert.equal(byLabel(render(), '论文名').props.value, 'Label')
+  byLabel(render(), '论文名').props.onChange({ target: { value: 'New' } })
+  byLabel(render(), '论文名').props.onBlur()
+  await settle()
+  byText(byClass(render(), 'paper-lib-side'), '按文章名重命名').props.onClick()
+  await settle()
+  assert.deepEqual(calls.filter(c => c.path === '/rename').map(c => c.body), [
+    { documentId: A, name: 'New', version: 19 }, { documentId: A, version: 19 },
+  ])
 })
 
 test('详情栏改完点别处:失焦即保存,走 /rename 并带上 name（不传 force，粘性由服务端置）', async t => {

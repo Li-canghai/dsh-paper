@@ -84,6 +84,7 @@ test('设置面注册在 settings.section，三分区：门面 + 三签标签栏
     const readerCard = page.children.find(child => child?.props?.key === 'reader')
     assert.ok(readerCard, '阅读签要渲染阅读器组')
     assert.equal(readerCard.props.section, 'reader', '阅读器卡自己挑「阅读器」那一组')
+    assert.ok(page.children.find(child => child?.props?.key === 'storage-migration'), '阅读签要渲染存储迁移卡')
     // 解析签归解析设置、MinerU 与渲染环境；翻译签归翻译与术语表。
     const parseCards = configPage(switchConfigTab(React, sections[0].component, 'parse')).children.filter(Boolean).filter(child => child?.props?.api !== undefined)
     assert.deepEqual(parseCards.map(card => card.props.key), ['parse', 'mineru', 'renderer'], '解析签归解析设置、MinerU 与渲染环境')

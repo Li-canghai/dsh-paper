@@ -4,7 +4,9 @@ import { isDeepStrictEqual } from 'node:util'
 import { readAssets } from '../lib/next-document.js'
 import { inspectJournal } from '../lib/next-journal.js'
 import { blobPath, packPath, verifyBlob, verifyPack } from '../lib/next-pack.js'
-import { schema } from '../lib/next-state.js'
+import { hasPurges, schema } from '../lib/next-state.js'
+import { stagedPdfs } from '../lib/next-batches.js'
+import { artifactRefs } from '../lib/next-artifacts.js'
 import { capacity } from './next-capacity.mjs'
 
 // Only aggregate counts leave this module. No paths, paper titles, IDs or task owners.
@@ -17,20 +19,21 @@ function inventory(root) {
 }
 
 function projection(db) {
-  const papers = db.prepare(`SELECT id, pack, count, trashed FROM sources
+  const papers = db.prepare(`SELECT id, pack, count, trashed, json_extract(value,'$.kind') AS kind FROM sources
     JOIN papers ON document_id=id ORDER BY id`).all()
   if (db.prepare('SELECT count(*) AS n FROM sources').get().n !== papers.length ||
       db.prepare('SELECT count(*) AS n FROM papers').get().n !== papers.length) throw new Error('Incomplete catalog')
   const tasks = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='parse_tasks'").get()
     ? db.prepare('SELECT task,document,status FROM parse_tasks ORDER BY task').all() : []
-  return { papers, tasks }
+  const purged = hasPurges(db) ? db.prepare('SELECT id,seq,stamp FROM purged ORDER BY id').all() : []
+  return { papers, tasks, staged: [...stagedPdfs(db)], purged, artifacts: artifactRefs(db) }
 }
 
 // Rebuild the business tables independently, without loading or repairing the source.
 // A valid journal cursor alone does not establish that sources still matches the log.
 function replay(root) {
   const memory = new DatabaseSync(':memory:')
-  const history = new Map()
+  const history = new Map(), earlier = new Set(), originals = new Set()
   try {
     memory.exec('PRAGMA temp_store=MEMORY; BEGIN')
     schema.init(memory)
@@ -43,8 +46,10 @@ function replay(root) {
       start(seq) { if (seq === 0) frozen = projection(memory) },
       event(e, seq, snapshotSeq) {
         schema.apply(memory, e, seq)
-        if (e.type === 'add') for (const doc of e.docs) remember(doc.ref)
-        if (e.type === 'reparse') remember(e)
+        if (e.type === 'preference' && e.name.startsWith('file:')) earlier.add(e.value)
+        if (e.type === 'attachments') for (const ref of e.refs) earlier.add(ref.value)
+        if (e.type === 'add') for (const doc of e.docs) { remember(doc.ref); originals.add(doc.ref.id) }
+        if (e.type === 'reparse' || e.type === 'outline') remember(e)
         if (seq === snapshotSeq) frozen = projection(memory)
       },
       snapshot(db) {
@@ -55,7 +60,7 @@ function replay(root) {
         if (!isDeepStrictEqual(latest, projection(memory))) throw new Error('Current references disagree with recovery history')
       },
     })
-    return { ...latest, history, seq: info.seq, snapshot: info.snapshot }
+    return { ...latest, history, earlier, originals, seq: info.seq, snapshot: info.snapshot }
   } finally { memory.close() }
 }
 
@@ -66,7 +71,7 @@ function add(row, file) { row.files++; row.bytes += file.size }
 // of history, not proof that a file is required for forward recovery or safe to remove.
 export function references(root) {
   const { files, totals } = inventory(root)
-  const { papers, tasks, history, seq, snapshot } = replay(root)
+  const { papers, tasks, staged, artifacts, earlier, originals, history, seq, snapshot } = replay(root)
   const groups = { live: tally(), trashOnly: tally(), activeTaskOnly: tally(), priorTaskOnly: tally(),
     historyOnly: tally(), unresolved: tally(), sdk: tally(), snapshot: tally(), olderSnapshots: tally(),
     recovery: tally(), main: tally(), search: tally(), sidecars: tally(), marker: tally(), other: tally() }
@@ -89,6 +94,7 @@ export function references(root) {
   const missingHistoricalImages = new Set()
   for (const row of papers) {
     if (row.trashed) trashed++
+    if (row.kind === 'bibliography' && row.pack === '' && row.count === 0) continue
     const pdf = blobPath(root, row.id, 'pdf')
     check(pdf, row.id)
     const owned = new Set([pdf, packPath(root, row.pack)])
@@ -104,6 +110,20 @@ export function references(root) {
       required.set(path, entry)
     }
   }
+  for (const { id } of artifacts) {
+    const path = blobPath(root, id, 'attachment')
+    check(path, id)
+    required.set(path, { live: true })
+  }
+  for (const id of originals) {
+    const path = blobPath(root, id, 'pdf')
+    if (files.has(path) && !required.has(path)) { check(path, id); historical.add(path) }
+  }
+  for (const id of earlier) {
+    const path = blobPath(root, id, 'attachment')
+    if (files.has(path) && !required.has(path)) { check(path, id); historical.add(path) }
+  }
+  for (const { id } of staged) check(blobPath(root, id, 'pdf'), id)
   for (const { document, status } of tasks) {
     const pending = status === 'queued' || status === 'running'
     if (pending) activeTasks++
@@ -133,7 +153,7 @@ export function references(root) {
     if (historical.has(path)) return 'historyOnly'
     if (key.startsWith('sdk')) return 'sdk'
     if (key === 'snapshots') return snapshot?.file === path ? 'snapshot' : 'olderSnapshots'
-    if (['images','pdf','packs'].includes(key)) return 'unresolved'
+    if (['images','pdf','packs','attachments'].includes(key)) return 'unresolved'
     return key
   }
   for (const [path, file] of files) add(groups[groupOf(path, file.key)], file)

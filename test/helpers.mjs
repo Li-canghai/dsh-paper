@@ -490,7 +490,9 @@ export function createReactStub() {
       entry.cursor = 0
       current = entry
       try {
-        return component(props)
+        const tree = component(props)
+        // The slot now routes to a separate legacy reader. Keep its hook state per component.
+        return tree?.type?.name === 'LegacyPaperPanel' ? this.render(tree.type, tree.props) : tree
       } finally {
         current = fallback
       }

@@ -37,8 +37,8 @@ function registeredPaths(text) {
   assert.notEqual(end, -1, 'routes 数组没有闭合')
   const block = text.slice(start, end)
   const found = new Set()
-  // 形如 ['/state', ['GET']] 的一条注册。
-  for (const match of block.matchAll(/\['([^']+)',\s*\[/g)) found.add(match[1])
+  // 形如 ['/state', ['GET']] 与 ['/storage-activation', ['GET']] 的注册。
+  for (const match of block.matchAll(/\['([^']+)',\s*\['(?:GET|POST|PUT|PATCH|DELETE)'(?:\s*,\s*'(?:GET|POST|PUT|PATCH|DELETE)')*\]\]/g)) found.add(match[1])
   return found
 }
 

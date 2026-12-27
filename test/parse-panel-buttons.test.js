@@ -57,7 +57,7 @@ function mountParsePanel(React, handlers) {
     const path = String(url).slice('/api/dsh-paper'.length).split('?')[0]
     const body = options?.body ? JSON.parse(options.body) : null
     calls.push({ path, body })
-    const value = { ...(handlers[path] ? handlers[path](body) : {}) }
+    const value = { ...(handlers[path] ? handlers[path](body, new URL(url, 'http://localhost').searchParams.get('sessionId')) : {}) }
     const status = value.__status ?? 200
     delete value.__status
     return { ok: status < 400, status, json: async () => value }
@@ -85,6 +85,26 @@ const LIST = {
   done: [],
   limits: { concurrency: 4, submissionsPerMinute: 45 },
 }
+
+test('新库只启动复核过的条目，切换会话后清单和取消操作都携带新会话', async t => {
+  const React = createReactStub()
+  const { Panel, calls, restore } = mountParsePanel(React, {
+    '/parse-list': (_, owner) => ({ storageNext: true, items: owner === 'first'
+      ? [{ ...LIST.items[0], version: 7 }] : [{ id: 'next', version: 9, pdfName: 'other.pdf', status: 'running', cancellable: true }] }),
+    '/parse-start': () => ({ items: [], storageNext: true }),
+    '/parse-remove': () => ({ items: [], storageNext: true }),
+  })
+  t.after(restore)
+  const render = sessionId => React.render(Panel, { sessionId })
+  render('first')
+  await new Promise(resolve => setImmediate(resolve))
+  await buttonStartingWith(render('first'), '开始解析').props.onClick()
+  assert.deepEqual(lastPost(calls).body, { sessionId: 'first', targets: [{ id: 'i1', version: 7 }] })
+  render('second')
+  await new Promise(resolve => setImmediate(resolve))
+  await buttonByText(render('second'), '取消解析').props.onClick()
+  assert.deepEqual(lastPost(calls).body, { id: 'next', version: 9, sessionId: 'second' })
+})
 
 test('「开始解析」真的发 POST /parse-start（有待办时才出现）', async t => {
   const React = createReactStub()

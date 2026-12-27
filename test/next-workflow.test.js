@@ -105,6 +105,27 @@ function pages() {
   return data
 }
 
+test('saved scope, glossary, protocol and model reach the real translation planner', async () => {
+  const store = openStore(fresh())
+  try {
+    const { id } = await store.parse(paper, pages)
+    const model = { provider: 'offline', model: 'basic', reasoningEffort: 'low' }
+    store.setPreference('settings', { translationPages: 1, translationProtocol: 'plain', translationModel: model }, 0)
+    store.setPreference('glossary', { version: 1, entries: [{ source: 'paragraph', target: '自然段', createdAt: '' }] }, 0)
+    const calls = []
+    const outcome = await store.translate(id, { retries: 0, llm: { prepareCall: async config => ({ config, async *stream(request) {
+      calls.push({ config, request })
+      yield { type: 'text-delta', text: '第一自然段。' }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    } }) } })
+    assert.equal(outcome.written, 1)
+    assert.equal(calls.length, 1)
+    for (const [k,v] of Object.entries(model)) assert.equal(calls[0].config[k], v)
+    assert.match(JSON.stringify(calls[0].request.system), /paragraph → 自然段/)
+    assert.equal(store.read(id).translation.blocks[0].id, 'p1-p1')
+  } finally { store.close() }
+})
+
 test('translate through real batch planning: page scope, stale retry, no-op, failures, recovery', async () => {
   const root = fresh(), store = openStore(root)
   let id
