@@ -93,11 +93,22 @@ test('segmented windows read only touched sections and reject invalid translatio
   try {
     const data = pack.read(ref.count)
     assert.equal(data.layoutVersion, 3)
+    const tailRows = pack.length - data.base - Math.ceil(data.size / 128)
+    assert.equal(tailRows, 2)
+    assert.equal(data.keys, undefined)
+    assert.deepEqual(store.read(ref.id).translation, paper.translation)
     const reads = []
     const source = readerSource({ length: pack.length, read(i) { reads.push(i); return pack.read(i) } }, ref.count)
     const window = source.slice(1, 25)
     assert.equal(window.length, 24)
     assert.deepEqual(source.baseline(new Set(['p2-p1'])).blocks, [paper.translation.blocks[1], paper.translation.blocks.at(-1)])
+    const rows = Array.from({ length: pack.length }, (_, i) => pack.read(i))
+    const legacy = writePack(root, [...rows.slice(0, -1), paper.translation.blocks.map(row => row.id), rows.at(-1)], { frameBytes: 32 * 1024 })
+    const oldPack = openPack(root, legacy.id)
+    try {
+      const oldSource = readerSource(oldPack, ref.count)
+      assert.deepEqual(oldSource.baseline(new Set(['p2-p1'])).blocks, [paper.translation.blocks[1], paper.translation.blocks.at(-1)])
+    } finally { oldPack.close() }
     assert.deepEqual(reads.filter(i => i >= data.base), [data.base])
     assert.equal(source.indexOf('p2-p1'), 2)
     assert.deepEqual(source.pageRange(2, 3).map(b => b.id), ['p2-p1','p3-p1'])
