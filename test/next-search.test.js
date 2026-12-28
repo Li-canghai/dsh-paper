@@ -169,6 +169,29 @@ test('bounded ranking preserves paper totals, ties and pages across the cutoff',
   }
 })
 
+test('deep pages use matched positions across sparse papers, ties and partial coverage', async t => {
+  const records = Array.from({ length: 24 }, (_, i) => paper(`doc${23 - i}`, `p${i % 3}.pdf`,
+    Array.from({ length: 19 }, (_, j) => j % 2 ? 'unrelated' : j % 4 ? 'memory decay retrieval' : 'memory decay retrieval recall')))
+  const { search, reads } = fixture(t, records)
+  const scoped = records.filter((_, i) => i % 3 !== 1)
+  const documentIds = scoped.map(row => row.id).reverse()
+  for (const query of ['memory', 'memory decay retrieval recall absent']) {
+    for (const order of ['paper', 'score']) {
+      const scan = await scanMatches({ records: scoped, query, order })
+      assert.equal(scan.matched, 160)
+      if (query !== 'memory') assert.deepEqual([...new Set(scan.rows.map(row => row.hitUnits))], [4, 3])
+      for (const offset of [10, 50, 77, 150, 159, 160]) {
+        const page = { offset, limit: 41 }
+        const actual = search(query, { ...page, documentIds, order })
+        assert.equal(actual.matched, scan.matched)
+        assert.equal(actual.degraded, scan.degraded)
+        assert.deepEqual(actual.hits, pageOf({ rows: scan.rows, ...page }))
+        assert.equal(reads.splice(0).length, actual.hits.length)
+      }
+    }
+  }
+})
+
 test('short scoring directories round-trip as compressed or legacy text and reject corruption', t => {
   const { db, rows, search } = fixture(t, [paper('d', 'd.pdf', Array(128).fill('memory'))])
   const layout = () => db.prepare('SELECT layout FROM search_layout').get().layout
@@ -186,6 +209,7 @@ test('short scoring directories round-trip as compressed or legacy text and reje
   entries[127][1] = -1
   update.run(JSON.stringify(entries))
   assert.throws(() => search('memory', { limit: 1 }), /Incomplete search layout/)
+  assert.throws(() => search('memory', { order: 'paper', offset: 50, limit: 1 }), /Incomplete search layout/)
   replaceSearch(db, 'd', [])
   replaceSearch(db, 'd', rows.get('d'), 'd.pdf')
   assert.deepEqual(search('memory', { limit: 1 }), expected)

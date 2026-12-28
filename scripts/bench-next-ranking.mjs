@@ -11,10 +11,10 @@ fs.mkdirSync(tmp, { recursive: true })
 assert(fs.lstatSync(tmp).isDirectory() && fs.realpathSync.native(tmp) === tmp)
 const batch = fs.mkdtempSync(join(tmp, 'bench-ranking-'))
 
-function measure(papers, blocks, variants) {
-  const path = join(batch, `${papers}-${blocks}-${variants}.sqlite`)
+function measure(papers, blocks, variants, order = 'score', offset = 0) {
+  const path = join(batch, `${papers}-${blocks}-${variants}-${order}-${offset}.sqlite`)
   const db = new DatabaseSync(path)
-  const result = { papers, blocks, variants }
+  const result = { papers, blocks, variants, order, offset }
   const rows = Array.from({ length: blocks }, (_, i) => ({
     blockId: `p${1 + Math.floor(i / 8)}-${i % 8 ? 'p' : 'h'}${1 + i % 8}`,
     text: 'memory '.repeat(1 + i % variants) + 'paper '.repeat(1 + i % 7) + 'retrieval',
@@ -28,7 +28,7 @@ function measure(papers, blocks, variants) {
     result.indexMs = Math.round(performance.now() - start)
     result.layoutBytes = db.prepare('SELECT sum(length(CAST(layout AS BLOB))) AS n FROM search_layout').get().n
     function query() {
-      return querySearch(db, { query: 'memory', activeOnly: true, limit: 5, readBlock: (_, i) => rows[i] })
+      return querySearch(db, { query: 'memory', activeOnly: true, order, offset, limit: 5, readBlock: (_, i) => rows[i] })
     }
     const expected = query()
     assert.equal(expected.matched, blocks * papers)
@@ -53,3 +53,8 @@ console.log(process.version)
 measure(256, 128, 8)
 measure(4, 8192, 8)
 measure(4, 8192, 1)
+for (const [papers, blocks] of [[4, 8192], [256, 128]]) {
+  for (const order of ['paper', 'score']) {
+    for (const offset of [50, order === 'paper' ? 16382 : 30000]) measure(papers, blocks, 8, order, offset)
+  }
+}
