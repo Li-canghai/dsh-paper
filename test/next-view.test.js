@@ -61,6 +61,30 @@ test('read-only routes: bounded pages, no paths, no writes, no cross-origin or t
   for (const path of ['window', 'version', 'image']) assert.equal(get('/next-' + path + '?id=' + paper.documentId).status, 404)
 })
 
+test('flat windows preserve title correction, page starts, translation and late jumps without building every body', async t => {
+  const { store, api } = await view(t)
+  const input = longPaper(96)
+  input.metadata = { title: 'Trusted title' }
+  input.content[0].text = 'Contaminated heading '.repeat(24).trim()
+  const { id, version } = store.add(input)
+  const url = '/next-window?id=' + id
+  const first = await api(url)
+  assert.equal(first.blocks[0].sourceText, input.content[0].text)
+  assert.equal(first.blocks[0].displayTitle, input.metadata.title)
+  assert.deepEqual(first.headings[0], { id: 'p1-h1', title: input.metadata.title })
+  const late = await api(url + '&block=p81-h1&version=' + version)
+  assert.equal(late.blocks[0].displayTitle, undefined)
+  assert.equal(late.blocks[1].zh, input.translation.blocks[80].zh)
+  assert.equal(late.offset + late.blocks.length, first.total)
+  store.withReader(id, reader => {
+    const { starts, lastPage } = reader.pages()
+    assert.equal(lastPage, 96)
+    assert.equal(starts[81], 'p81-h1')
+    assert.equal(reader.slice(-1)[0], reader.blocks.at(-1))
+    assert.deepEqual(reader.slice(0, 3), reader.blocks.slice(0, 3))
+  })
+})
+
 test('long window and image skip unrelated frames; selected notes, headings, version and stale translations agree', async t => {
   const { store, get, api } = await view(t)
   const input = longPaper(1024), bytes = Buffer.from([255, 216, 255, 42])

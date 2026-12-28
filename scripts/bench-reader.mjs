@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import { join, relative } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { apply } from '../lib/index.js'
+import { apply, API_BASE } from '../lib/index.js'
 import { openStore } from '../lib/next-store.js'
 import { openJournal } from '../lib/next-journal.js'
 import { schema } from '../lib/next-state.js'
@@ -118,8 +118,63 @@ export async function compareReader(count = 1024) {
   return { legacy: await measureReader(count, 1, compare), layered: await measureReader(count, 3, compare) }
 }
 
+// Time the synchronous route through JSON response creation, not browser rendering.
+async function measureWindows(count, version) {
+  const tmp = join(import.meta.dirname, '..', '.tmp')
+  fs.mkdirSync(tmp, { recursive: true })
+  assert(fs.lstatSync(tmp).isDirectory() && !relative(tmp, fs.realpathSync.native(tmp)))
+  const batch = fs.mkdtempSync(join(tmp, 'reader-windows-'))
+  const root = join(batch, 'store')
+  fs.mkdirSync(root)
+  if (version < 7) markLegacy(root, version)
+  const store = openStore(root)
+  let ref
+  try { ref = store.add(longPaper(count)) } finally { store.close() }
+  const dispose = []
+  let fetchWindow
+  try {
+    await apply({
+      effect(fn) { dispose.push(fn()) },
+      inject([service], setup) {
+        if (service === 'tools') return setup({ tools: { register() {} } })
+        assert.equal(service, 'connection')
+        setup({ connection: { fetch: { register(route) {
+          if (route.path === API_BASE + '/next-window') fetchWindow = route.fetch
+        } } } })
+      },
+    }, { storageNextDir: root, storageNextReader: true, runtimeDir: join(batch, 'unused') })
+    const url = `http://localhost${API_BASE}/next-window?id=${ref.id}`
+    const result = { count, version }
+    const groups = { first: [url], jump: [url + `&block=p12-p1&version=${ref.version}`] }
+    if (count >= 80) groups.scroll = [24, 48, 72].map(i => url + `&offset=${i}&version=${ref.version}`)
+    for (const [name, paths] of Object.entries(groups)) {
+      const requests = paths.map(p => new Request(p))
+      const times = []
+      let expected
+      for (let i = 0; i < 45; i++) {
+        const start = performance.now()
+        const replies = requests.map(request => fetchWindow(request))
+        if (i >= 4) times.push(performance.now() - start)
+        const pages = await Promise.all(replies.map(reply => { assert.equal(reply.status, 200); return reply.text() }))
+        expected ??= pages
+        assert.deepEqual(pages, expected)
+      }
+      times.sort((a, b) => a - b)
+      result[name] = { p50Ms: +times[20].toFixed(3), p95Ms: +times[38].toFixed(3),
+        digest: createHash('sha256').update(expected.join('\n')).digest('hex').slice(0, 16) }
+    }
+    return result
+  } finally { for (const close of dispose.reverse()) close() }
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const layouts = process.argv[2] === '--layouts'
-  console.log(JSON.stringify(layouts ? await compareLayouts(Number(process.argv[3] ?? 512))
-    : await compareReader(Number(process.argv[2] ?? 1024))))
+  if (process.argv[2] === '--windows') {
+    for (const [count, version] of [[16, 7], [80, 7], [224, 7], [1024, 7], [128, 2], [1024, 3]]) {
+      console.log(JSON.stringify(await measureWindows(count, version)))
+    }
+  } else {
+    const layouts = process.argv[2] === '--layouts'
+    console.log(JSON.stringify(layouts ? await compareLayouts(Number(process.argv[3] ?? 512))
+      : await compareReader(Number(process.argv[2] ?? 1024))))
+  }
 }

@@ -38,6 +38,54 @@ test('irregular Markdown shares exact bodies, keeps original gaps, and verifies 
   } finally { pack.close() }
 })
 
+test('reader decodes each directory once and shares only requested layered blocks with translations', () => {
+  const short = { content: [], translation: {} }
+  let reads = 0
+  const tail = readerSource({ length: 1, read() { reads++; return short } }, 0)
+  assert.deepEqual(tail.blocks, [])
+  assert.equal(reads, 1)
+
+  const text = 'shared text '.repeat(12)
+  const rows = [{ layoutVersion: 2, raw: 4, keys: ['p2-p1'], layout: [
+    [1, 'p1', 'para', null, 0], { id: 'p2-h1', type: 'heading', page: 2, at: 2, sourceText: 'Title' },
+    [2, 'p1', 'para', null, 1],
+  ] }, null, null, null, [{ type: 'text', page_idx: 1, text }],
+    [{ id: 'p2-p1', zh: null }, 2, [0, text.length, '', '']], null]
+  const seen = []
+  const pack = { length: rows.length, read(i) { seen.push(i); return structuredClone(rows[i]) } }
+  const source = readerSource(pack, 0)
+  assert.equal(source.length, 3)
+  assert.equal(source.firstHeading, 1)
+  const selected = source.slice(2, 26)
+  assert.equal(selected.length, 1)
+  assert.deepEqual(seen, [0])
+  assert.equal(source.baseline(new Set(['p2-p1'])).blocks[0].zh, text)
+  assert.equal(selected[0].sourceText, text)
+  assert.equal(source.blocks[2], selected[0])
+  assert.deepEqual(seen, [0, 5, 4])
+  rows[0].layout[2][4] = 2
+  assert.throws(() => readerSource(pack, 0), /Invalid reader offset/)
+})
+
+test('flat snapshots materialize only visited block headers, even for overlapping windows', () => {
+  const visited = []
+  const layout = Array.from({ length: 100 }, (_, i) => ({
+    id: `p${i + 1}-p1`, type: 'para', page: i + 1, at: i,
+    get bbox() { visited.push(i); return [0, 0, 10, 10] },
+  }))
+  const source = readerSource({ length: 102, read(i) {
+    assert.equal(i, 0)
+    return { layoutVersion: 1, layout, raw: 100, keys: null }
+  } }, 0)
+  assert.equal(source.length, 100)
+  assert.deepEqual(visited, [])
+  const a = source.slice(95, 98), b = source.slice(97, 110)
+  assert.equal(a[2], b[0])
+  assert.deepEqual(visited, [95, 96, 97, 98, 99])
+  assert.equal(source.blocks[95], a[0])
+  assert.equal(visited.length, 100)
+})
+
 test('segmented windows read only touched sections and reject invalid translation offsets', () => {
   const root = fresh(), store = openStore(root), paper = longPaper(1024)
   paper.translation.blocks.push({ id: 'p2-p1', zh: 'duplicate' })
