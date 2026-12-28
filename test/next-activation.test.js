@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
@@ -221,6 +223,21 @@ test('default legacy state needs no record and invalid arguments are rejected be
   await assert.rejects(startActivation({ legacyRoot: source, targetRoot: occupied, freezeLegacy }), error => error.code === 'ACTIVATION_TARGET_NOT_FRESH')
   await assert.rejects(startActivation({ legacyRoot: source, targetRoot: join(occupied, 'existing'), freezeLegacy }), error => error.code === 'ACTIVATION_INPUT_INVALID')
   assert.equal(calls, 0)
+})
+
+test('insufficient target space fails before publishing any PDF or marker', async t => {
+  const { source, target, doc } = validFixture()
+  const original = readFileSync(doc.paths.pdf)
+  const stat = t.mock.method(fs, 'statfsSync', () => ({ bsize: 4096n, bavail: 1n }))
+  syncBuiltinESMExports()
+  try {
+    await assert.rejects(startActivation({ legacyRoot: source, targetRoot: target, freezeLegacy: () => () => {} }),
+      e => e.code === 'ACTIVATION_IMPORT_FAILED' && /空间不足.*MiB/.test(e.message))
+  } finally { stat.mock.restore(); syncBuiltinESMExports() }
+  assert.equal(existsSync(join(target, 'storage-format')), false)
+  assert.equal(existsSync(join(target, 'blobs')), false)
+  assert.equal(existsSync(join(source, ACTIVATION_DIR, 'active.json')), false)
+  assert.deepEqual(readFileSync(doc.paths.pdf), original)
 })
 
 test('successful activation imports, verifies and indexes, then atomically binds old runtime without touching legacy data', async () => {

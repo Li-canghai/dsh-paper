@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { createReaderPageRenderer, renderPageImages } from '../lib/page-image.js'
+import { readPdfPage } from '../lib/pdf-page.js'
 
 const scratch = fileURLToPath(new URL('../.tmp/pages', import.meta.url))
 const webp = Buffer.from('524946461600000057454250565038200a0000000000009d012a07001500', 'hex')
@@ -47,6 +48,22 @@ function accounting(ledger) {
     return bytes
   } finally { db.close() }
 }
+
+test('managed text and bitmaps evict each other without adopting earlier text', async () => {
+  const { options, doc, render, ledger, pdfPath } = fixture()
+  const words = join(doc, 'text', '1.text.json')
+  const first = await render(1)
+  await readPdfPage({ documentId: 'doc', pdfPath, page: 1 }, { ...options, async runHelper(_, input) {
+    mkdirSync(input.outputDir, { recursive: true })
+    writeFileSync(words, JSON.stringify({ schemaVersion: 3, page: 1, pageCount: 2, width: 10, height: 10, words: [] }))
+    return { pageCount: 2 }
+  } })
+  assert.equal(existsSync(first.images[0].path), false)
+  assert.equal(accounting(ledger), readFileSync(words).length)
+  await render(2)
+  assert.equal(existsSync(words), false)
+  assert.equal(accounting(ledger), webp.length)
+})
 
 test('默认不启用；非法值或显式 0 不清缓存，环境变量能启用且不认领旧图', async () => {
   const { render, ledger, calls, doc } = fixture()

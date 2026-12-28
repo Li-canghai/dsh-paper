@@ -3,6 +3,15 @@
 本页给出对外稳定契约：工具面、配置项、HTTP 路由、存储布局、状态码与部署命令。
 机制见 [ARCHITECTURE.md](ARCHITECTURE.md)，会坏的地方见 [PITFALLS.md](PITFALLS.md)。
 
+## 独立库增量协议（格式 7）
+
+- 完整模式只接受已初始化的 `dsh-paper-next/7`。低层工具仍可按旧协议打开 1–6；仅打开不会把旧库改成新格式。旧库向新库的正式切换仍需用户确认。
+- 第 2 版恢复事件可以是原 JSON 或 `z1:` 加 Base64；新版译文编辑和分段评分目录可存原 JSON 或二进制。压缩体为 4 字节小端原长度加带校验的 Zstd 帧；原长 1 KiB 至 16 MiB 且含封装至少节省 1/8 才采用，解码限制窗口和原长。旧 JSON 仍可读，不就地重写历史。格式 7 尚在开发，不能用本轮以前的开发版回写新载荷。
+- `/next-window` 和 `/reader` 返回 `pdfVersion`（当前 PDF 摘要）；`/page-image`、`/pdf-page` 可带该参数，过期返回 409。修订版不带版本的页图响应为 `no-store`。同一原件的并发校验共享读取，成功结果限 64 项、30 秒，并核对路径、期望摘要、设备、文件身份、时间及大小。
+- `/reader-info` 不带 `context` 时不加载整篇批注或引用。带 `version` 可分别用 `context=annotations`、`context=references` 请求；`context=1` 兼容合并结果。`notes` 按 `offset` 返回最多 50 条。
+- 新库受管 WebP 和文字层共用 `DSH_PAPER_PAGE_CACHE_MAX_BYTES`（默认 512 MiB）。预算是有在用保护、最小保留时间和分批驱逐的软限制；旧文件不自动纳入。查看副本另计。
+- 迁移预检检查目标卷可用量。估计新增字节为去重 PDF 字节 + 其他已登记输入字节的三倍 + 每篇 16 KiB + 64 MiB 余量。报告 `capacity` 含 `inputBytes`、`pdfBytes`、`estimatedBytes`、`availableBytes`。这不是压缩后大小或磁盘预留；不足时阻止导入，保留旧库和本次失败目录。
+
 ## 插件清单
 
 | 项 | 值 |

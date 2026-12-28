@@ -72,6 +72,32 @@ test('the legacy scan and paged search agree on ranking, normalization, df, filt
   }
 })
 
+test('long scoring layouts load by interval, support old whole rows and reject missing slices', async t => {
+  const long = paper('z', 'z.pdf', Array.from({ length: 770 }, (_, i) =>
+    i === 513 ? 'deepneedle memory' : i % 5 ? 'memory' : 'memory memory'))
+  const records = [long, paper('b', 'b.pdf', ['memory adjacent'])]
+  const { db, rows, search } = fixture(t, records)
+  const layouts = () => db.prepare('SELECT first,typeof(layout) AS kind FROM search_layout ORDER BY first').all()
+  assert.deepEqual(layouts().map(r => r.first), [1,257,513,769,771])
+  assert.equal(layouts()[1].kind, 'blob')
+  const scan = await scanMatches({ records, query: 'memory' })
+  const page = { limit: 12, offset: 251 }
+  assert.deepEqual(search('memory', page).hits, pageOf({ rows: scan.rows, ...page }))
+  const needle = search('deepneedle')
+  assert.equal(needle.matched, 1)
+  db.exec('DELETE FROM search_layout WHERE first=257')
+  assert.deepEqual(search('deepneedle'), needle)
+  assert.throws(() => search('memory'), /Incomplete search layout/)
+  replaceSearch(db, 'z', rows.get('z'), 'z.pdf', 1, false)
+  assert.equal(layouts().length, 2)
+  assert.deepEqual(search('deepneedle'), needle)
+  replaceSearch(db, 'z', rows.get('z'), 'z.pdf')
+  assert.equal(layouts().length, 5)
+  replaceSearch(db, 'z', [])
+  assert.deepEqual(layouts().map(r => r.first), [771])
+  assert.equal(search('adjacent').matched, 1)
+})
+
 test('only zero strict matches permit partial hits; numbers and quoted phrases remain mandatory', t => {
   const { search } = fixture(t, papers)
   const strict = search('memory decay GPT-4')

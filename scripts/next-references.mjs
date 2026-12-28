@@ -27,7 +27,9 @@ function projection(db) {
   const tasks = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='parse_tasks'").get()
     ? db.prepare('SELECT task,document,status FROM parse_tasks ORDER BY task').all() : []
   const purged = hasPurges(db) ? db.prepare('SELECT id,seq,stamp FROM purged ORDER BY id').all() : []
-  return { papers, tasks, staged: [...stagedPdfs(db)], purged, artifacts: artifactRefs(db) }
+  const retired = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='retired_objects'").get()
+    ? db.prepare('SELECT document,digest,count FROM retired_objects ORDER BY document,digest,count').all() : []
+  return { papers, tasks, retired, staged: [...stagedPdfs(db)], purged, artifacts: artifactRefs(db) }
 }
 
 // Rebuild the business tables independently, without loading or repairing the source.
@@ -75,6 +77,12 @@ function replay(root) {
         if (!isDeepStrictEqual(latest, projection(memory))) throw new Error('Current references disagree with recovery history')
       },
     })
+    // Compaction can retire the original add/reparse events. The main and replayed
+    // ownership ledgers must agree before classifying historical files.
+    for (const { digest, count } of latest.retired) {
+      if (count === -1) originals.add(digest)
+      else remember({ pack: digest, count })
+    }
     return { ...latest, history, earlier, originals, seq: info.seq, snapshot: info.snapshot }
   } finally { memory.close() }
 }

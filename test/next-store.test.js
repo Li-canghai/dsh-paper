@@ -6,6 +6,8 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, renameSync } from 
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { openStore, restoreStore } from '../lib/next-store.js'
+import { openJournal } from '../lib/next-journal.js'
+import { schema } from '../lib/next-state.js'
 import { manage } from '../scripts/storage-next.mjs'
 import { references } from '../scripts/next-references.mjs'
 import { scanMatches, pageOf } from '../lib/search-scan.js'
@@ -20,6 +22,201 @@ function paper(n) {
     item: { tags: ['tag' + n] }, images: [{ name: 'images/x.png', bytes: Buffer.from([255,216,255,1]) }],
     translation: { blocks: [{ id: 'p1-p1', zh: '旧译文' }] } }
 }
+
+test('short and compressed translation edits coexist across failure, replay, window reads and snapshots', () => {
+  const root = temp(), store = openStore(root)
+  const { id, version } = store.add(paper(11))
+  const first = { id: 'p1-p1', zh: '译文 📘\r\n'.repeat(500), extra: true }
+  const other = { id: 'orphan', zh: 'short' }
+  try {
+    const next = store.edit(id, version, { translations: [first, other] })
+    store.edit(id, next, { translations: [{ id: first.id, status: 'failed' }] })
+    assert.deepEqual(store.withReader(id, r => r.translation(r.blocks)).blocks, [first])
+    const db = new DatabaseSync(join(root, 'db/main.sqlite'), { readOnly: true })
+    try {
+      const get = db.prepare('SELECT typeof(value) AS kind,length(value) AS n FROM translation_edits WHERE block=?')
+      assert.equal(get.get(first.id).kind, 'blob')
+      assert(get.get(first.id).n < 512)
+      assert.equal(get.get(other.id).kind, 'text')
+    } finally { db.close() }
+  } finally { store.close() }
+  assert.equal(references(root).documents, 1)
+  const copy = restoreStore(root, join(temp(), 'replay'))
+  try {
+    assert.deepEqual(copy.read(id).translation.blocks, [first, other])
+    copy.snapshot(true)
+  } finally { copy.close() }
+  const restored = restoreStore(copy.root, join(temp(), 'snapshot'))
+  try { assert.deepEqual(restored.read(id).translation.blocks, [first, other]) } finally { restored.close() }
+})
+
+test('bad compressed translations never replace recoverable history with a snapshot', () => {
+  const root = temp(), store = openStore(root)
+  const { id, version } = store.add(paper(3))
+  const block = { id: 'p1-p1', zh: 'important text'.repeat(500) }
+  try {
+    store.edit(id, version, { translations: [block] })
+    const db = new DatabaseSync(join(root, 'db/main.sqlite'))
+    try {
+      const { value } = db.prepare('SELECT value FROM translation_edits').get()
+      const damaged = Buffer.from(value)
+      damaged.writeUInt32LE(0xffffffff)
+      const update = db.prepare('UPDATE translation_edits SET value=?')
+      update.run(damaged)
+      assert.throws(() => store.read(id), /Invalid compact JSON length/)
+      assert.throws(() => store.verify(), /Invalid compact JSON length/)
+      const corrupt = Buffer.from(value)
+      corrupt[corrupt.length - 1] ^= 1
+      update.run(corrupt)
+      assert.throws(() => store.read(id))
+      assert.throws(() => store.snapshot(true))
+    } finally { db.close() }
+  } finally { store.close() }
+  const copy = restoreStore(root, join(temp(), 'replay'))
+  try { assert.deepEqual(copy.read(id).translation.blocks, [block]) } finally { copy.close() }
+})
+
+test('active corpus equals the explicit oracle; metadata-only sync never opens a pack', t => {
+  const root = temp(), store = openStore(root)
+  t.after(() => store.close())
+  const ids = store.addMany([paper(1), paper(2), paper(3)]).map(r => r.id)
+  store.sync()
+  const opening = t.mock.method(fs, 'openSync')
+  store.item([ids[1]], { action: 'star' })
+  assert.equal(store.sync(), 0)
+  store.rename(ids[0], 'new.pdf', store.get(ids[0]).version)
+  store.item([ids[1]], { action: 'trash' })
+  assert.equal(store.sync(), 2)
+  assert(!opening.mock.calls.some(c => String(c.arguments[0]).endsWith('.pack')))
+  opening.mock.restore()
+  const large = Array.from({ length: 50000 }, (_, i) => i === 123 ? ids[0] : 'unknown-' + i)
+  assert.deepEqual(store.search({ query: 'memory', documentIds: large }), store.search({ query: 'memory', documentIds: [ids[0]] }))
+  for (const query of ['memory', '神经', 'memory model', 'networks']) {
+    assert.deepEqual(store.search({ query, trashed: false }), store.search({ query, documentIds: [ids[0], ids[2]] }))
+  }
+  store.item(ids, { action: 'trash' })
+  assert.equal(store.search({ query: 'memory', trashed: false }).matched, 0)
+  store.item(ids, { action: 'restore' })
+  store.rebuildIndex()
+  assert.deepEqual(store.search({ query: 'memory', trashed: false }), store.search({ query: 'memory' }))
+})
+
+test('500 edits persist linear note deltas and preserve order across conflicts, compaction and replay', () => {
+  const root = temp(), a = openStore(root), b = openStore(root)
+  const { id, version } = a.add(paper(5))
+  const marks = [], threads = []
+  let seq = version
+  try {
+    for (let i = 0; i < 500; i++) {
+      marks.push({ id: 'm' + i, blockId: 'p1-p1', quote: 'x'.repeat(150) })
+      seq = a.edit(id, seq, { marks })
+    }
+    assert.throws(() => b.edit(id, version, { marks: [] }), /conflict/)
+    const log = new DatabaseSync(join(root, 'db/recovery.sqlite'), { readOnly: true })
+    try {
+      const q = log.prepare('SELECT payload FROM events WHERE seq>? ORDER BY seq').all(version)
+      assert.equal(q.length, 500)
+      assert(q.reduce((n, r) => n + Buffer.byteLength(r.payload), 0) < 250000)
+      q.forEach(({ payload }, i) => {
+        const { changes } = JSON.parse(payload)
+        assert.equal(changes.marks, undefined)
+        assert.equal(changes.notes.marks.put.length, 1)
+        assert.deepEqual(changes.notes.marks.put[0][1], marks[i])
+      })
+    } finally { log.close() }
+    threads.push({ id: 'discussion', blockId: 'p1-p1', answer: 'before' })
+    marks.splice(10, 1)
+    seq = a.edit(id, seq, { marks, threads })
+    marks.splice(5, 0, { id: 'middle', blockId: 'p1-p1' })
+    seq = a.edit(id, seq, { marks })
+    a.snapshot(true)
+    marks.unshift({ id: 'first', blockId: 'p1-p1' })
+    threads[0].answer = 'after'
+    a.edit(id, seq, { marks, threads })
+    assert.deepEqual(b.withReader(id, r => r.notePage(495)), { total: 502, notes: [...marks.slice(495), ...threads] })
+  } finally { a.close(); b.close() }
+  assert.equal(references(root).documents, 1)
+  const copy = restoreStore(root, join(temp(), 'restored'))
+  try {
+    assert.deepEqual(copy.read(id).marks, marks)
+    assert.deepEqual(copy.read(id).threads, threads)
+    assert.equal(copy.verify().documents, 1)
+  } finally { copy.close() }
+})
+
+test('v6 snapshot upgrades on first v7 mutation and replays members and notes together', () => {
+  const root = temp()
+  openJournal(join(root, 'db'), schema).close()
+  writeFileSync(join(root, 'storage-format'), 'dsh-paper-next/6', { flag: 'wx' })
+  const old = openStore(root)
+  const { id } = old.add({ ...paper(1), marks: [{ id: 'first' }] })
+  const other = old.add(paper(2)).id
+  old.setLibrary({ collections: [{ id: 'c', name: 'A', parentId: null, documentIds: [id] }] })
+  old.snapshot()
+  old.close()
+  const store = restoreStore(root, join(temp(), 'current'))
+  try {
+    const library = store.library()
+    library.collections[0].documentIds.unshift(other)
+    store.setLibrary(library)
+    store.edit(id, store.get(id).version, { marks: [{ id: 'last' }] })
+  } finally { store.close() }
+  const copy = restoreStore(store.root, join(temp(), 'restored'))
+  try {
+    assert.deepEqual(copy.read(id).marks, [{ id: 'last' }])
+    assert.deepEqual(copy.library().collections[0].documentIds, [other, id])
+  } finally { copy.close() }
+})
+
+test('catalog groups stay current across independent edits and a compacted snapshot', () => {
+  const root = temp(), a = openStore(root), b = openStore(root)
+  try {
+    const { id } = a.add(paper(8))
+    const page = () => a.catalogPage({ selection: { kind: 'view', name: 'all' } })
+    const original = page()
+    b.item([id], { action: 'star' })
+    const starred = page()
+    assert.equal(starred.counts.starred, 1)
+    assert.equal(starred.tags, original.tags)
+    b.item([id], { action: 'tag', tag: 'new' })
+    const tagged = page()
+    assert.equal(tagged.counts, starred.counts)
+    assert(tagged.tags.some(t => t.tag === 'new'))
+    b.setLibrary({ collections: [{ id: 'c', name: 'C', parentId: null, documentIds: [] }] })
+    assert.equal(page().scopes['collection:c'], 0)
+    b.attach('s', [id], 'c')
+    assert.equal(page().scopes['collection:c'], 1)
+    b.item([id], { action: 'trash' })
+    const trashed = page()
+    assert.equal(trashed.scopes['collection:c'], 0)
+    assert.equal(trashed.counts.starred, 0)
+    assert.deepEqual(trashed.tags, [])
+    b.snapshot(true)
+  } finally { a.close(); b.close() }
+  const copy = restoreStore(root, join(temp(), 'copy'))
+  try { assert.equal(copy.catalogPage({}).counts.trashed, 1) } finally { copy.close() }
+})
+
+test('compaction and purging another owner keep historical PDF revisions identifiable', () => {
+  const root = temp(), store = openStore(root)
+  const [a,b,c] = store.addMany([paper(1),paper(2),paper(3)])
+  try {
+    store.revisePdf(a.id, a.version, b.id)
+    store.revisePdf(a.id, store.get(a.id).version, c.id)
+    store.item([b.id], { action: 'trash' })
+    const path = store.get(b.id).pdfPath
+    store.purge(b.id, store.get(b.id).version)
+    assert.deepEqual(readFileSync(path), paper(2).pdf)
+    store.snapshot(true)
+  } finally { store.close() }
+  assert.equal(references(root).groups.historyOnly.files, 1)
+  const copy = restoreStore(root, join(temp(), 'copy'))
+  try {
+    assert.equal(copy.get(a.id).pdfDigest, c.id)
+    assert.equal(copy.get(b.id), null)
+    assert.equal(copy.verify().documents, 2)
+  } finally { copy.close() }
+})
 
 test('purge removes current references and postings, keeps shared objects and survives a pre-purge snapshot', () => {
   const root = temp(), a = openStore(root), b = openStore(root)

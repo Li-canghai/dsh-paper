@@ -76,6 +76,30 @@ function interruptMain(handle, event) {
   } finally { db.exec = exec }
 }
 
+test('compressed decisions catch up once, replay across compaction and verify before decoding', () => {
+  const root = fixture(), a = openJournal(root, schema), b = openJournal(root, schema)
+  const log = new DatabaseSync(join(root, 'recovery.sqlite'))
+  const legacy = { format: 1, body: 'plain'.repeat(500) }
+  const event = { format: 2, body: '试验\u0000📘'.repeat(600) }
+  try {
+    a.commit(legacy)
+    interruptMain(a, event)
+    b.reconcile()
+    assert.deepEqual(records(a), [legacy, event])
+    const rows = log.prepare('SELECT payload FROM events ORDER BY seq').all()
+    assert.deepEqual(JSON.parse(rows[0].payload), legacy)
+    assert.match(rows[1].payload, /^z1:/)
+    assert(rows[1].payload.length < 512)
+    a.snapshot(true)
+    b.commit(event)
+    const restored = restoreJournal(root, join(fixture(), 'copy'), schema)
+    try { assert.deepEqual(records(restored), [legacy, event, event]) } finally { restored.close() }
+    log.exec("UPDATE events SET payload='z1:broken' WHERE seq=3")
+    assert.throws(() => a.verify(), /checksum mismatch at event 3/)
+    assert.throws(() => restoreJournal(root, join(fixture(), 'corrupt'), schema), /checksum mismatch/)
+  } finally { log.close(); a.close(); b.close() }
+})
+
 test('reopen and already-open writers catch up a durable decision exactly once', () => {
   const root = fixture()
   const a = openJournal(root, schema)

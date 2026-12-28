@@ -189,6 +189,14 @@ test('full reader: annotations, matching, glossary usage, injection, mirror and 
   const context = await get(path + '&context=1&version=' + panel.version)
   assert.equal(context.marks[0].note, 'sample')
   assert.ok(Array.isArray(context.references))
+  const notes = await get(path + '&context=annotations&version=' + panel.version)
+  assert.equal(notes.marks[0].note, 'sample')
+  assert.equal(notes.references, undefined)
+  const refs = await get(path + '&context=references&version=' + panel.version)
+  assert.deepEqual(refs.references, context.references)
+  assert.equal(refs.marks, undefined)
+  assert.equal((await get('/next-window?id=' + id)).pdfVersion, id)
+  await get('/pdf-page?documentId=' + id + '&page=1&pdfVersion=stale', 409)
   await get(path + '&context=1&version=' + version, 409)
   const v = store.edit(id, added.version, { translations: [{ id: blockId, zh: '树' }] })
   await post('/marks', { ...base, action: 'remove', id: added.added, version }, 409)
@@ -696,6 +704,40 @@ test('autosave preserves catalog pagination even without a queue, real edits sti
     store.item([id], { action: 'star' })
     assert.throws(() => store.catalogPage({ ...req, revision }), /conflict/)
   } finally { store.close() }
+})
+
+test('editable originals resume slowly, accelerate on open, then fall back without losing late saves', async t => {
+  const { editableOriginals } = await import('../lib/next-originals.js')
+  const { syncBuiltinESMExports } = await import('node:module')
+  const store = openStore(join(fresh(), 'store'))
+  const { id } = store.add({ pdfName: 'work.pdf', pdf: orchardPdf(), markdown: 'source' })
+  const editor = editableOriginals(store, assert.fail, async () => ({ verified: true }))
+  const watch = t.mock.method(fs, 'watchFile', () => {})
+  const unwatch = t.mock.method(fs, 'unwatchFile', () => {})
+  syncBuiltinESMExports()
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    const path = await editor.open(store.get(id))
+    const interval = () => watch.mock.calls.at(-1).arguments[1].interval
+    assert.equal(interval(), 1500)
+    t.mock.timers.tick(300000)
+    assert.equal(interval(), 30000)
+    await editor.close()
+    editor.resume()
+    assert.equal(interval(), 30000)
+    await editor.open(store.get(id))
+    assert.equal(interval(), 1500)
+    t.mock.timers.tick(300000)
+    const update = Buffer.from('%PDF-1.6 synthetic late save')
+    fs.writeFileSync(path, update)
+    watch.mock.calls.at(-1).arguments[2]()
+    assert.equal(interval(), 1500)
+    await editor.close()
+    assert.deepEqual(fs.readFileSync(store.get(id).pdfPath), update)
+  } finally {
+    await editor.close(); store.close()
+    watch.mock.restore(); unwatch.mock.restore(); syncBuiltinESMExports()
+  }
 })
 
 test('editable copy registration preserves translation; invalid saves leave the last verified version intact', async () => {

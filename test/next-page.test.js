@@ -5,7 +5,9 @@ import { basename, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { createNextPage } from '../lib/next-page.js'
+import fs from 'node:fs'
+import { publishBlob } from '../lib/next-pack.js'
+import { createNextPage, verifyOriginal } from '../lib/next-page.js'
 import { openStore } from '../lib/next-store.js'
 import { renderPageImages } from '../lib/page-image.js'
 
@@ -75,6 +77,30 @@ function renderer(calls) {
     },
   })
 }
+
+test('viewer checks once per stable PDF and rejects a changed file or stale URL', async t => {
+  const f = setup(), calls = []
+  t.after(() => f.store.close())
+  const row = f.store.get(f.id)
+  const stream = t.mock.method(fs.ReadStream.prototype, '_read')
+  const pair = await Promise.all([verifyOriginal(row), verifyOriginal(row)])
+  assert(pair.every(result => result.ok))
+  assert.equal((await verifyOriginal(row)).ok, true)
+  const streams = new Set(stream.mock.calls.map(call => call.this))
+  assert.equal(streams.size, 1)
+  assert.equal([...streams][0].bytesRead, readFileSync(row.pdfPath).length)
+  stream.mock.restore()
+  const digest = publishBlob(f.root, Buffer.from('%PDF-new'), 'pdf')
+  f.store.revisePdf(f.id, row.version, digest)
+  const page = createNextPage(f.store, { pageImageCacheDir: f.cache, renderPageImages: renderer(calls) })
+  const get = suffix => page.respond(new Request('http://localhost/page-image?page=1&documentId=' + f.id + suffix))
+  assert.equal((await get('&pdfVersion=' + f.id)).status, 409)
+  assert.equal((await get('&pdfVersion=' + digest)).status, 200)
+  assert.equal((await get('')).headers.get('cache-control'), 'no-store')
+  assert.equal(basename(calls[0].payload.outputDir), digest)
+  writeFileSync(row.pdfPath, 'corrupt')
+  assert.equal((await verifyOriginal(row)).ok, false)
+})
 
 test('next page: real store blob reaches the shared renderer with original defaults, clamps and cache hits', async () => {
   const f = setup()

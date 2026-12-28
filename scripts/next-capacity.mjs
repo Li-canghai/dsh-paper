@@ -28,7 +28,7 @@ export function capacity(root, onFile) {
   const marker = join(root, 'storage-format')
   const info = lstatSync(marker)
   if (!info.isFile() || info.nlink !== 1) throw new Error('Expected unlinked regular marker')
-  if (info.size > 32 || !/^dsh-paper-next\/[1-6]$/.test(readFileSync(marker, 'utf8'))) {
+  if (info.size > 32 || !/^dsh-paper-next\/[1-7]$/.test(readFileSync(marker, 'utf8'))) {
     throw new Error('Expected storage-next library')
   }
   const report = { files: 0, bytes: 0, sdkBytes: 0, categories: {} }

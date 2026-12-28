@@ -34,7 +34,7 @@ function put(path, data) {
 }
 
 function paper(source, n, options = {}) {
-  const pdf = Buffer.from(`%PDF-1.6\n${n}`)
+  const pdf = Buffer.from(`%PDF-1.6\n${options.body ?? n}`)
   const id = digest(pdf), pdfName = `论文.${n}.PDF`
   const paths = storePathsOf(source, { id, pdfName })
   const files = { markdown: basename(paths.markdown), outline: basename(paths.outline) }
@@ -248,6 +248,30 @@ test('legacy: drift after preflight is never reported as a successful import', (
     } })
     assert.throws(result, /incomplete.*source changed/)
     assert.throws(() => importLegacy(source, store), /empty/i)
+  } finally { store.close() }
+})
+
+test('streamed PDF import measures bytes, retains no PDF buffer and rejects a changed receipt', async () => {
+  const { source, target } = fixture()
+  const doc = paper(source, 33, { body: 'x'.repeat(200000) })
+  state(source, [doc])
+  const receipt = {}
+  const report = await initializeStore(target, store => importLegacyBatched(source, {
+    ...store, async addBatch(inputs) {
+      assert.equal(Buffer.isBuffer(inputs[0].pdf), false)
+      await store.addBatch(inputs)
+    }
+  }), receipt)
+  assert.equal(report.capacity.pdfBytes, doc.pdf.length)
+  assert(report.capacity.inputBytes > doc.pdf.length)
+  assert(report.capacity.estimatedBytes > report.capacity.inputBytes)
+  const store = openStore(target)
+  try {
+    const path = store.get(doc.id).pdfPath
+    assert.deepEqual(readFileSync(path), doc.pdf)
+    writeFileSync(path, 'changed')
+    assert.throws(() => store.verify(receipt), /checksum mismatch/)
+    assert.deepEqual(readFileSync(doc.paths.pdf), doc.pdf)
   } finally { store.close() }
 })
 

@@ -14,6 +14,55 @@ function fresh() {
   return fs.mkdtempSync(join(tmp, 'reader-test-'))
 }
 
+test('irregular Markdown shares exact bodies, keeps original gaps, and verifies with one frame pass', t => {
+  const root = fresh(), store = openStore(root), input = longPaper(512)
+  t.after(() => store.close())
+  input.markdown = '前言📘\r\n' + input.markdown.replaceAll('\n\n', '   \r\n\n') + '  \r\n'
+  const ref = store.add(input)
+  const bytes = fs.statSync(join(root, 'packs', ref.pack + '.pack')).size
+  assert.equal(store.markdownAssets(ref.id).markdown, input.markdown)
+  assert.equal(store.withReader(ref.id, r => r.markdown), input.markdown)
+  assert.deepEqual(store.read(ref.id).content, input.content)
+  const read = fs.readSync
+  let seen = 0
+  t.mock.method(fs, 'readSync', (...args) => { const n = read(...args); seen += n; return n })
+  assert.equal(store.verify().documents, 1)
+  assert.equal(seen, bytes + input.pdf.length)
+  const pack = openPack(root, ref.pack)
+  try {
+    const rows = Array.from({ length: pack.length }, (_, i) => pack.read(i))
+    assert.equal(rows.at(-1).gaps.length, ref.count + 1)
+    rows.at(-1).gaps.pop()
+    const bad = writePack(root, rows).id
+    assert.throws(() => readSource(root, { ...ref, pack: bad }), /Markdown gaps/)
+  } finally { pack.close() }
+})
+
+test('segmented windows read only touched sections and reject invalid translation offsets', () => {
+  const root = fresh(), store = openStore(root), paper = longPaper(1024)
+  paper.translation.blocks.push({ id: 'p2-p1', zh: 'duplicate' })
+  const ref = store.add(paper), pack = openPack(root, ref.pack)
+  try {
+    const data = pack.read(ref.count)
+    assert.equal(data.layoutVersion, 3)
+    const reads = []
+    const source = readerSource({ length: pack.length, read(i) { reads.push(i); return pack.read(i) } }, ref.count)
+    const window = source.slice(1, 25)
+    assert.equal(window.length, 24)
+    assert.deepEqual(source.baseline(new Set(['p2-p1'])).blocks, [paper.translation.blocks[1], paper.translation.blocks.at(-1)])
+    assert.deepEqual(reads.filter(i => i >= data.base), [data.base])
+    assert.equal(source.indexOf('p2-p1'), 2)
+    assert.deepEqual(source.pageRange(2, 3).map(b => b.id), ['p2-p1','p3-p1'])
+    assert.deepEqual(store.read(ref.id).translation, paper.translation)
+    const broken = readerSource({ length: pack.length, read(i) {
+      const row = pack.read(i)
+      if (i === data.base) row[2][1] = [-1]
+      return row
+    } }, ref.count)
+    assert.throws(() => broken.baseline(new Set(['p2-p1'])), /Invalid translation offset/)
+  } finally { pack.close(); store.close() }
+})
+
 test('layered reader: short reads do not materialize unrelated source, translation or markdown frames', async () => {
   const { bytes, reads } = await measureReader(512)
   for (const n of Object.values(reads)) assert(n > 0 && n < bytes / 4)

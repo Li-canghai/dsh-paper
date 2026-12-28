@@ -17,6 +17,23 @@ const paper = { pdfName: 'Sample.pdf', pdf: Buffer.from('%PDF-1.6 Sample'), meta
 const result = (...texts) => ({ markdown: texts.join('\n\n'), contentList: texts.map(text => ({ type: 'text', page_idx: 0, text })) })
 const first = () => result('Alpha retained', 'Beta removed', 'Gamma retained')
 
+test('identical reparse reuses its first pack and leaves the FTS watermark alone', async () => {
+  const root = fresh(), store = openStore(root)
+  try {
+    const initial = await store.parse(paper, first)
+    assert.equal(store.sync(), 1)
+    let expected = initial.version
+    for (let i = 0; i < 5; i++) {
+      const again = await store.parse({ id: initial.id, expected }, first)
+      assert.equal(again.pack, initial.pack)
+      assert.equal(store.sync(), 0)
+      expected = again.version
+    }
+    assert.deepEqual(fs.readdirSync(join(root, 'packs')), [initial.pack + '.pack'])
+    assert.equal(store.verify().documents, 1)
+  } finally { store.close() }
+})
+
 test('parse, insert and retire: search, reader, edit rows and recovered snapshot agree', async () => {
   const root = fresh(), store = openStore(root)
   let id

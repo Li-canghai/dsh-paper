@@ -167,6 +167,7 @@ test('assetImageUrl / pageImageUrl:查询串逐段 encode,documentId 跟着本�
   // 裁边档靠 crop=1 区分:它与 /pdf-page 的 crop 参数必须同开同关,否则图与坐标错位。
   assert.equal(pageImageUrl('doc-1', 3, 1200, true), '/api/dsh-paper/page-image?documentId=doc-1&page=3&width=1200&crop=1')
   assert.equal(pageImageUrl('doc-1', 3, 1200, false), '/api/dsh-paper/page-image?documentId=doc-1&page=3&width=1200')
+  assert.equal(pageImageUrl('doc-1', 3, 1200, true, 'rev 2'), '/api/dsh-paper/page-image?documentId=doc-1&page=3&width=1200&crop=1&pdfVersion=rev%202')
 })
 
 /**
@@ -369,9 +370,10 @@ test('页栈的宽高比取样必须来自页面自己的文字层，而不是�
   const stackEnd = source.indexOf('\n      }, [pdfWindow, pdfPages', stackAt)
   const stack = source.slice(stackAt, stackEnd)
 
-  // 必须从页栈数据里取样本（pdfPages + pdfStackKey），不能读一个全局常量。
-  assert.match(stack, /pdfPages\[pdfStackKey\(readerId, page, pdfCrop\)\]/, '宽高比样本必须按页键取自页栈数据')
+  // 版本、论文、页码和裁边档都必须进入同一个页栈键。
+  assert.ok(source.includes("const pageKey = (id, page, crop) => pdfStackKey(pdfVersion ? id + ':' + pdfVersion : id, page, crop)"))
+  assert.match(stack, /pdfPages\[pageKey\(readerId, page, pdfCrop\)\]/, '宽高比样本必须按页键取自页栈数据')
   assert.match(stack, /pdfPageAspectOf\(sample\.width, sample\.height\)/, '宽高比必须由该页的 width/height 算出')
   // 裁边档必须参与取样：pdfCrop 变了要换一份样本（裁后比例与满页差 24%）。
-  assert.match(stack, /pdfStackKey\(readerId, page, pdfCrop\)/, '取样时必须带上裁边档 —— 裁后与满页比例不同')
+  assert.match(stack, /pageKey\(readerId, page, pdfCrop\)/, '取样时必须带上裁边档 —— 裁后与满页比例不同')
 })
