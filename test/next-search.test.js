@@ -72,6 +72,57 @@ test('the legacy scan and paged search agree on ranking, normalization, df, filt
   }
 })
 
+test('compact and legacy keys agree with scans across widths, frequencies and literal anchors', async t => {
+  const hex = '0000abcd'.repeat(8), decimal = '00000001'
+  const boundary = 'a'.repeat(998) + '1', long = boundary + 'b'
+  const records = [paper('z', 'ids.pdf', [
+    `prefix ${hex} ${hex} ${decimal} 研究研究`, `prefix ${hex.slice(1)} 0${decimal} 研究`,
+    `${hex}x ${decimal}2 0000001`, `${boundary} ${long}`, `prefix ${hex} ${decimal}`,
+    '12345678 abcdef12 12345678 记忆', '123456789 abcdef123 记忆力',
+  ])]
+  for (const legacy of [false, true]) {
+    const { db, rows, search } = fixture(t, [])
+    if (legacy) db.exec("UPDATE search_meta SET version='2:' || substr(version, 3)")
+    const segments = markedSegments(records[0].markdown, { preserveIndent: true })
+    rows.set('z', segments)
+    replaceSearch(db, 'z', segments, 'ids.pdf')
+    initSearch(db)
+    const keys = db.prepare('SELECT term FROM search_vocab WHERE doc=1').all().map(r => r.term)
+    assert(keys.includes(legacy ? 'wprefix_1' : 'wprefix_'))
+    assert(keys.includes('h研究_2'))
+    if (legacy) assert(keys.includes(`w${hex}_2`))
+    else assert(keys.some(key => /^b[0-9a-v]+_2$/.test(key) && key.length < hex.length))
+    for (const query of [hex, hex.slice(1), hex.toUpperCase(), decimal, `0${decimal}`, '0000001',
+      '0000000011', '12345678', 'abcdef12', boundary, long, `"${long}"`, `"prefix ${hex}"`,
+      `"${decimal}"`, '研究', '记忆', '研究 prefix', `${hex} prefix other`]) {
+      const scan = await scanMatches({ records, query })
+      const actual = search(query, { documentIds: ['z'], limit: 10 })
+      assert.equal(actual.matched, scan.matched, query)
+      assert.deepEqual(actual.hits, pageOf({ rows: scan.rows, offset: 0, limit: 10 }), query)
+    }
+    assert.equal(search(hex, { limit: 1 }).candidates, 1)
+    rows.set('z', [segments[1]])
+    replaceSearch(db, 'z', rows.get('z'), 'ids.pdf')
+    assert.equal(search(hex).matched, 0)
+    assert.equal(search(hex.slice(1)).matched, 1)
+  }
+})
+
+test('invalid frequencies and ambiguous version records fail before ranking', t => {
+  const { db, search } = fixture(t, [paper('z', 'z.pdf', ['memory'])])
+  searchWrite(db, 'INSERT INTO search_terms(rowid, keys) VALUES (?, ?)').run(2, 'wmemori_0')
+  assert.throws(() => search('memory', { offset: 10 }), /Invalid search frequency/)
+  db.exec('INSERT INTO search_meta SELECT * FROM search_meta')
+  assert.throws(() => initSearch(db), /Invalid search metadata/)
+})
+
+test('an existing projection cannot silently acquire a new encoding if its metadata is lost', t => {
+  const { db } = fixture(t, papers)
+  db.exec('DELETE FROM search_meta')
+  assert.throws(() => initSearch(db), /rebuild/)
+  assert.equal(db.prepare('SELECT count(*) AS n FROM search_meta').get().n, 0)
+})
+
 test('long scoring layouts load by interval, support old whole rows and reject missing slices', async t => {
   const long = paper('z', 'z.pdf', Array.from({ length: 770 }, (_, i) =>
     i === 513 ? 'deepneedle memory' : i % 5 ? 'memory' : 'memory memory'))
@@ -96,6 +147,48 @@ test('long scoring layouts load by interval, support old whole rows and reject m
   replaceSearch(db, 'z', [])
   assert.deepEqual(layouts().map(r => r.first), [771])
   assert.equal(search('adjacent').matched, 1)
+})
+
+test('bounded ranking preserves paper totals, ties and pages across the cutoff', async t => {
+  const texts = Array.from({ length: 520 }, (_, i) => 'memory '.repeat(1 + i % 8) + 'retrieval')
+  const records = [paper('z', 'same.pdf', texts), paper('s', 'short.pdf', ['memory retrieval']),
+    paper('a', 'same.pdf', texts), paper('b', 'b.pdf', texts.slice(0, 128))]
+  const { search, reads } = fixture(t, records)
+  for (const query of ['memory', 'memory retrieval absent']) {
+    for (const order of ['paper', 'score']) {
+      const scan = await scanMatches({ records, query, order })
+      for (const [offset, limit] of [[0, 1], [4, 5], [0, 50], [43, 7], [44, 7], [515, 12], [1167, 5], [1169, 5]]) {
+        const page = { offset, limit }
+        const actual = search(query, { ...page, order, activeOnly: true })
+        assert.equal(actual.matched, scan.matched)
+        assert.equal(actual.degraded, scan.degraded)
+        assert.deepEqual(actual.hits, pageOf({ rows: scan.rows, ...page }))
+        assert.equal(reads.splice(0).length, actual.hits.length)
+      }
+    }
+  }
+})
+
+test('short scoring directories round-trip as compressed or legacy text and reject corruption', t => {
+  const { db, rows, search } = fixture(t, [paper('d', 'd.pdf', Array(128).fill('memory'))])
+  const layout = () => db.prepare('SELECT layout FROM search_layout').get().layout
+  const expected = search('memory', { limit: 1 })
+  const compressed = layout()
+  assert(compressed instanceof Uint8Array)
+  const update = searchWrite(db, 'UPDATE search_layout SET layout=?')
+  update.run(compressed.subarray(0, -1))
+  assert.throws(() => search('memory'), /zstd|decompress|unexpected end|compact JSON/i)
+  replaceSearch(db, 'd', rows.get('d'), 'd.pdf', 1, false)
+  assert.equal(typeof layout(), 'string')
+  assert.deepEqual(search('memory', { limit: 1 }), expected)
+  const entries = JSON.parse(layout())
+  // A malformed cached entry must fail even when the page is already full.
+  entries[127][1] = -1
+  update.run(JSON.stringify(entries))
+  assert.throws(() => search('memory', { limit: 1 }), /Incomplete search layout/)
+  replaceSearch(db, 'd', [])
+  replaceSearch(db, 'd', rows.get('d'), 'd.pdf')
+  assert.deepEqual(search('memory', { limit: 1 }), expected)
 })
 
 test('only zero strict matches permit partial hits; numbers and quoted phrases remain mandatory', t => {
