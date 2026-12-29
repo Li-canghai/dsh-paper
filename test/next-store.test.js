@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { openStore, restoreStore } from '../lib/next-store.js'
 import { openJournal } from '../lib/next-journal.js'
-import { schema } from '../lib/next-state.js'
+import { schema, transaction } from '../lib/next-state.js'
 import { manage } from '../scripts/storage-next.mjs'
 import { references } from '../scripts/next-references.mjs'
 import { scanMatches, pageOf } from '../lib/search-scan.js'
@@ -74,6 +74,33 @@ test('bad compressed translations never replace recoverable history with a snaps
   } finally { store.close() }
   const copy = restoreStore(root, join(temp(), 'replay'))
   try { assert.deepEqual(copy.read(id).translation.blocks, [block]) } finally { copy.close() }
+})
+
+test('batch adds insert complete source clocks once and roll back every row on conflict', () => {
+  const db = new DatabaseSync(':memory:')
+  try {
+    schema.init(db)
+    const docs = ['a', 'b', 'c'].map((id, i) => ({ ref: { id, pack: id, count: i },
+      row: { id, documentId: id, pdfName: id + '.pdf', item: { tags: i ? ['T', 't', id] : [] } },
+      marks: [{ id: 'm' + id }], threads: [] }))
+    const add = (docs, seq) => transaction(db, () => schema.apply(db, { format: 2, type: 'add', docs, changeId: 'batch' }, seq), true)
+    db.exec(`CREATE TABLE changed(id TEXT); CREATE TRIGGER track AFTER UPDATE ON sources BEGIN
+      INSERT INTO changed VALUES(new.id); END`)
+    add(docs.slice(0, 2), 1)
+    assert.equal(db.prepare('SELECT count(*) n FROM changed').get().n, 0)
+    assert.throws(() => add([docs[2], docs[1]], 2), /UNIQUE/)
+    for (const table of ['papers', 'sources', 'note_rows', 'tags']) {
+      assert.equal(db.prepare(`SELECT count(*) n FROM ${table}`).get().n, 2)
+    }
+    add([docs[2]], 2)
+    const rows = db.prepare('SELECT * FROM sources ORDER BY id').all()
+    for (const [i, row] of rows.entries()) {
+      const seq = i === 2 ? 2 : 1
+      assert.deepEqual({ ...row }, { id: docs[i].ref.id, pack: docs[i].ref.pack, count: i, version: seq,
+        indexed_at: seq, text_at: seq, change_id: 'batch', index_stamp: 'batch' })
+    }
+    assert.deepEqual(db.prepare('SELECT tag FROM tags WHERE document_id=? ORDER BY tag').all('c').map(r => r.tag), ['c', 't'])
+  } finally { db.close() }
 })
 
 test('active corpus equals the explicit oracle; metadata-only sync never opens a pack', t => {

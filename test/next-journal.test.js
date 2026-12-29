@@ -76,6 +76,29 @@ function interruptMain(handle, event) {
   } finally { db.exec = exec }
 }
 
+test('small format-2 adds compress repeated identities and recover after an interrupted commit', () => {
+  const root = fixture(), handle = openJournal(root, schema)
+  const log = new DatabaseSync(join(root, 'recovery.sqlite'), { readOnly: true })
+  const id = '0123456789abcdef'.repeat(4)
+  const event = { format: 2, type: 'add', docs: [{ ref: { id, pack: 'a'.repeat(64), count: 8 },
+    row: { id, documentId: id, pdfName: '样本📘.pdf', title: 'memory '.repeat(25) } }] }
+  const size = Buffer.byteLength(JSON.stringify(event))
+  assert(size >= 512 && size < 1024)
+  const edit = { ...event, type: 'edit' }, legacy = { ...event, format: 1 }
+  try {
+    handle.commit(legacy)
+    handle.commit(edit)
+    interruptMain(handle, event)
+    const rows = log.prepare('SELECT payload FROM events ORDER BY seq').all()
+    assert.deepEqual(rows.map(r => r.payload.startsWith('z1:')), [false, false, true])
+    assert(rows[2].payload.length <= size * 0.875)
+    handle.reconcile()
+    assert.deepEqual(records(handle), [legacy, edit, event])
+    const restored = restoreJournal(root, join(fixture(), 'copy'), schema)
+    try { assert.deepEqual(records(restored), records(handle)) } finally { restored.close() }
+  } finally { log.close(); handle.close() }
+})
+
 test('compressed decisions catch up once, replay across compaction and verify before decoding', () => {
   const root = fixture(), a = openJournal(root, schema), b = openJournal(root, schema)
   const log = new DatabaseSync(join(root, 'recovery.sqlite'))

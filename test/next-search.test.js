@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { markedSegments } from '../lib/blocks.js'
-import { initSearch, querySearch, replaceSearch, searchWrite } from '../lib/next-search.js'
+import { initSearch, querySearch, replaceSearch, searchWrite, searchWriter } from '../lib/next-search.js'
 import { pageOf, scanMatches } from '../lib/search-scan.js'
 
 function paper(id, pdfName, texts) {
@@ -289,6 +289,43 @@ test('only zero strict matches permit partial hits; numbers and quoted phrases r
   assert.deepEqual(partial.hits.map(hit => [hit.documentId, hit.blockId, hit.matched]), [
     ['z', 'p1-p1', '3/4'], ['a', 'p1-p1', '3/4'], ['z', 'p1-r5', '3/4'],
   ])
+})
+
+test('one projection batch replaces sparse ranges, reuses tail IDs and rolls back failed reads', t => {
+  const { db, rows, search } = fixture(t, [])
+  const short = [{ blockId: 'p1-p1', text: 'memory' }, { blockId: 'p1-p2', text: '' }]
+  const large = Array.from({ length: 300 }, (_, i) => ({ blockId: `p${i + 1}-p1`, text: 'memory anchor' }))
+  const updated = [{ blockId: 'p1-p1', text: 'memory updated' }]
+  for (const [id, data] of [['first', short], ['long', large], ['last', short]]) {
+    rows.set(id, data)
+    replaceSearch(db, id, data)
+  }
+  const before = search('memory')
+  db.exec('BEGIN IMMEDIATE')
+  const fail = searchWriter(db)
+  fail('first', [])
+  assert.throws(() => fail('long', { length: 2, read(i) {
+    if (i) throw new Error('broken frame')
+    return updated[0]
+  } }), /broken frame/)
+  db.exec('ROLLBACK')
+  assert.deepEqual(search('memory'), before)
+  db.exec('BEGIN IMMEDIATE')
+  const replace = searchWriter(db)
+  replace('first', [])
+  replace('last', updated, 'changed.pdf', 0)
+  replace('long', updated)
+  replace('first', short)
+  db.exec('COMMIT')
+  rows.set('last', updated)
+  rows.set('long', updated)
+  assert.equal(search('anchor').matched, 0)
+  assert.equal(search('memory').matched, 3)
+  assert.equal(search('updated', { activeOnly: true }).matched, 1)
+  assert.equal(search('updated', { documentIds: ['last'] }).hits[0].paper, 'changed.pdf')
+  assert.equal(db.prepare('SELECT count(*) n FROM search_terms').get().n, 4)
+  assert.equal(db.prepare('SELECT count(*) n FROM search_layout').get().n, 3)
+  assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok')
 })
 
 test('incremental replacements, rename, delete, reinsert and rollback preserve scoped corpus statistics', async t => {
