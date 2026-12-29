@@ -108,6 +108,66 @@ test('compact and legacy keys agree with scans across widths, frequencies and li
   }
 })
 
+test('scoped postings preserve gaps, merged ranges and the scattered fallback before counting df', async t => {
+  const records = Array.from({ length: 12 }, (_, i) => paper('d' + i, i + '.pdf', [
+    'memory '.repeat(i + 1) + 'retrieval 记忆', 'memory unrelated', '记忆记忆',
+  ]))
+  const { db, search, reads } = fixture(t, records)
+  replaceSearch(db, 'd3', [])
+  db.exec("UPDATE search_docs SET active=0 WHERE id='d4'")
+  for (const ids of [[10, 0, 1, 2, 4, 6, 10], [0, 2, 4, 6, 8, 10]]) {
+    const documentIds = [...ids.map(i => 'd' + i), 'd3', 'missing']
+    const scoped = records.filter((_, i) => ids.includes(i))
+    for (const query of ['memory', '记忆', '"memory retrieval"', 'memory retrieval absent']) {
+      const scan = await scanMatches({ records: scoped, query })
+      const page = { limit: 5, offset: 1 }
+      const actual = search(query, { documentIds, ...page })
+      assert.equal(actual.scanned, scoped.length)
+      assert.equal(actual.matched, scan.matched)
+      assert.deepEqual(actual.hits, pageOf({ rows: scan.rows, ...page }))
+      assert(reads.splice(0).every(([id]) => documentIds.includes(id)))
+    }
+  }
+  assert.deepEqual(search('memory', { activeOnly: true }),
+    search('memory', { documentIds: records.filter((_, i) => i !== 3 && i !== 4).map(d => d.id) }))
+})
+
+test('grouped frequencies reject unsafe posting IDs and validate only visible frequencies', t => {
+  const { db, search } = fixture(t, [paper('a', 'a.pdf', ['memory']), paper('b', 'b.pdf', ['memory'])])
+  db.exec("UPDATE search_docs SET active=0 WHERE id='b'; DELETE FROM search_terms WHERE rowid=2")
+  const insert = searchWrite(db, 'INSERT INTO search_terms(rowid,keys) VALUES (?,?)')
+  insert.run(2, 'wmemori_01')
+  assert.equal(search('memory', { activeOnly: true }).matched, 1)
+  assert.equal(search('memory', { documentIds: ['a'] }).matched, 1)
+  assert.throws(() => search('memory', { documentIds: ['b'] }), /Invalid search frequency/)
+  insert.run(9007199254740993n, 'wrecal_')
+  assert.throws(() => search('recall', { offset: 10 }), /Invalid search posting/)
+})
+
+test('large corpus streaming and grouped subsets use identical visible frequencies', t => {
+  const { db, search } = fixture(t, papers)
+  // Simulate an oversized inactive paper without allocating its irrelevant postings.
+  searchWrite(db, 'INSERT INTO search_docs VALUES (1000,?,?,300000,0,0)').run('large', 'large.pdf')
+  db.exec('UPDATE search_meta SET scanned=scanned+1,blocks=blocks+300000')
+  for (const query of ['memory', '记忆', 'memory decay absent']) {
+    const grouped = search(query, { documentIds: papers.map(d => d.id) })
+    assert.deepEqual(search(query, { activeOnly: true }), grouped)
+  }
+})
+
+test('sub-KiB scoring layouts compress without changing tiny or unsegmented layouts', t => {
+  const { db, rows, search } = fixture(t, [paper('a', 'a.pdf', Array(32).fill('memory')), papers[2]])
+  const layout = id => db.prepare('SELECT layout FROM search_layout JOIN search_docs USING(first) WHERE id=?').get(id).layout
+  const compressed = layout('a')
+  assert(compressed instanceof Uint8Array)
+  assert.equal(typeof layout('b'), 'string')
+  const expected = search('memory')
+  replaceSearch(db, 'a', rows.get('a'), 'a.pdf', 1, false)
+  const bytes = Buffer.byteLength(layout('a'))
+  assert(bytes < 1024 && compressed.byteLength < bytes * 0.875)
+  assert.deepEqual(search('memory'), expected)
+})
+
 test('invalid frequencies and ambiguous version records fail before ranking', t => {
   const { db, search } = fixture(t, [paper('z', 'z.pdf', ['memory'])])
   searchWrite(db, 'INSERT INTO search_terms(rowid, keys) VALUES (?, ?)').run(2, 'wmemori_0')

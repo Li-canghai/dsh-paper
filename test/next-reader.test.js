@@ -86,6 +86,30 @@ test('flat snapshots materialize only visited block headers, even for overlappin
   assert.equal(visited.length, 100)
 })
 
+test('segmented navigation builds only requested lookups and reuses uncached directories within a snapshot', () => {
+  let reads = 0, ids = 0, pages = 0
+  const pack = { length: 6, read(i) {
+    if (i === 0) return { layoutVersion: 3, size: 2, raw: 2, base: 3, firstHeading: -1, special: [] }
+    if (i === 3) return [[[1, 'p1', 'para', null, 0]], [[2, 'p1', 'para', null, 0]]]
+    assert.equal(i, 4)
+    reads++
+    return { starts: { 1: 'p1-p1', 2: 'p2-p1' }, lastPage: 2, headings: [],
+      ids: Object.defineProperty(['', 'p2-p1'], 0, { get() { ids++; return 'p1-p1' } }),
+      pages: Object.defineProperty([null, [2, [1]]], 0, { get() { pages++; return [1, [0]] } }) }
+  } }
+  const reader = readerSource(pack, 0)
+  reader.pages().starts[1] = 'changed'
+  assert.equal(reader.pages().starts[1], 'p1-p1')
+  assert.deepEqual(reader.headings(), [])
+  assert.deepEqual([reads, ids, pages], [1, 0, 0])
+  assert.equal(reader.indexOf('p1-p1'), 0)
+  assert.equal(reader.indexOf('missing'), -1)
+  assert.deepEqual([reads, ids, pages], [1, 1, 0])
+  assert.equal(reader.byPage(2)[0].id, 'p2-p1')
+  assert.deepEqual(reader.pageRange(1, 2).map(b => b.id), ['p1-p1', 'p2-p1'])
+  assert.deepEqual([reads, ids, pages], [1, 1, 1])
+})
+
 test('segmented windows read only touched sections and reject invalid translation offsets', () => {
   const root = fresh(), store = openStore(root), paper = longPaper(1024)
   paper.translation.blocks.push({ id: 'p2-p1', zh: 'duplicate' })
