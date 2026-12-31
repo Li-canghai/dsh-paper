@@ -4,9 +4,11 @@
 
 2026-12-23 起本插件拆分为独立公开仓库 `Li-canghai/dsh-paper`，在外层 DSH 仓库中以 Git 子模块挂在 `Plugins/dsh-paper`，初始 commit 只含当前代码快照，历史提交留在 DSH 旧历史。内层自带 `.github/workflows/dsh-paper-ci.yml` 与 `dsh-paper-release.yml`（路径改为仓库根）；npm OIDC Trusted Publisher 改绑 `Li-canghai/dsh-paper`。新增 `.gitignore` 忽略 `node_modules/`、`.agents/worktrees/` 等；部署脚本 `scripts/sync-deploy.mjs` 改为固定副本目录名 `dsh-paper`（不再取工作树目录 basename），`npm run deploy` 可从任意工作树运行。日常开发以本仓库根为工作目录调用 DSH `enter_worktree`。
 
-DSH 支持范围为 >=0.3.0-rc.1 <=0.9.0-rc.1，上限仅预留。路由使用 connection.fetch.register，翻译与释义复用 prepared.config。分析中止回执通过 deferContext 交回宿主；翻译设置优先使用 Claude Style 控件，否则复用原生 ModelSelect 并透传设置插槽的响应式与 portal hooks。导航用 `settings.section.icon` 按分区 id 注册。既有论文、译文和标注记录继续可读。
+DSH 支持范围为 `>=0.3.0-rc.1 <=0.9.0-rc.1 || ^0.4.0-rc.1 || ^0.4.1-alpha.1`，上限仅预留。路由使用 connection.fetch.register，翻译与释义复用 prepared.config。分析中止回执通过 deferContext 交回宿主；翻译设置优先使用 Claude Style 控件，否则复用原生 ModelSelect 并透传设置插槽的响应式与 portal hooks。导航用 `settings.section.icon` 按分区 id 注册。既有论文、译文和标注记录继续可读。
 
 2026-12-23 双版本兼容：实际发布宿主 `0.3.0-rc.5`（`42235f1263a2e7bd2e07617d27f498dcbb77a261`）、`0.4.0-alpha.1`（`e018ed8b99eca2bef24dcd5299146e4e9ab002c4`）。Alpha 原生 ModelSelect 添加 `useProjection('agentTeam', selector)`，文献设置无会话，按该 hook 契约向 selector 提供缺省值。相关主题 [e15a570](https://github.com/Nwflower/dsh-claude-style/commit/e15a570dedd863dbbd781b89a454037ad1698625) 的外部 model-picker 仍接受同一 directory/store/select；独立模式保持不变。右栏本机选文件/目录以 workingDirectory 投影为先，原始 cwd 为后，不使用远端 cwd。Schemastery peer/显式契约补上 Alpha 的 3.20.2-alpha.3，宿主兼容区间未变、npm 包版本未递增。
+
+2026-12-31 适配 DSH 0.4.1-alpha.1：发布包配套 Cordis `4.3.1-alpha.1`、loader/include `1.3.1-alpha.1`、Schemastery `3.21.1-alpha.1`。旧 SemVer 范围会拒绝这两个目标预发布版本；清单与兼容契约显式追加 `^0.4.1-alpha.1` 与 `^3.21.1-alpha.1`，并补录 CI 已覆盖的 `^0.4.0-rc.1`，保留旧区间。目标原生 ModelSelect 的 `apply` 用 `ctx.use(ModelDirectoryResolver)` 挂载内部目录服务；插件的组件捕获桩增加无副作用 `ctx.use`，仍只截取组件并由设置适配层直接提供目录、选择、响应式与 portal 能力。CI 宿主矩阵增加精确目标版本，npm 包版本未递增。
 
 Alpha 的原生会话删除由宿主（或调用宿主预留 API 的主题/管理插件）拥有；本插件现有 `pruneStaleSelections` 根据 `sessionPersistence.stat(id)` 清理已不存在会话的选择条目，读取失败保留，论文资产与其他会话关联保留。上游预留删除期间 stat 仍可查，删除提交后才返回 undefined；这里不实现另一套删除或清理宿主投影文件。Alpha 新辅助翻译任务处理会话内容，文献设置、术语表、整篇/选区翻译队列继续独立；订阅上游的新 request-finish/compactRange/pruner/队列唤醒与论文自己的 prepared LLM/解析 job 不是同一层，本插件未挂这些旧事件，也不接管该功能。两版 jobs-local 均以 kind 加 randomUUID 派生后缀生成 JobId；门面保留每次插件启动固定的 bootNonce 命名空间，以兼容旧宿主和历史编号。
 
@@ -21,6 +23,8 @@ Alpha 的原生会话删除由宿主（或调用宿主预留 API 的主题/管�
 划词入口是 `lib/client.js` 的 `scheduleGloss` → `POST /gloss` → `lib/gloss.js` 的 `translateSelection`。本地松手立即请求，普通拉丁字母正文译中可在段内并行，完整结果合齐才回显。对齐与云端不拆句。排查术语漂移时先核对词表；调节冷启动频率请用本地模型页的「空闲自动卸载」。
 
 ## 验证
+
+- 2026-12-31 目标宿主适配：Node 26.13.1 上以精确发布包 `dsh-tools`/registry/system-prompt/session/session-data/session-projection/ptc-runtime/client-ui-model-selection/client-store `0.4.1-alpha.1`、Cordis `4.3.1-alpha.1`、loader/include `1.3.1-alpha.1`、Schemastery `3.21.1-alpha.1`、React `19.3.1`、JSDOM `29.1.1` 在隔离副本验收。`scripts/smoke.mjs` 通过；目标原生 ModelSelect 经文献设置适配层渲染、选模型并选推理强度通过；宿主/客户端定向套件均通过（含原生与 PTC 中止回执、解析、来源、完整模式、渲染、设置、PDF 运行时与分析工具）。Windows 沙箱下 `TEMP/TMP` 改到工作区、硬链接与文件替换使用完整本地权限，避免把环境 EPERM 当作代码失败。完整 `npm run check` 日志为 2579 项、2570 通过、7 失败、2 取消；并发文件锁三项单独复跑全过，余 `cite-dom` 的 effect 依赖断言、`reader-performance` 的调用次数断言与 `tool-runtime` 的输出文案快照差异也在未改动 HEAD 的同一目标夹具复现，属于既有失败，不在本次改动范围。
 
 - 双版本兼容本地实测（Linux、Node 24.24.0）：各自安装精确发布的 host 工具/会话/投影/native + PTC 闭包，运行 `npm run check`，两组各 2171 项、2167 通过、4 跳过、0 失败；含源与产物同步、语法、冒烟及原生/PTC 中止回执。两组真实发布的原生 ModelSelect 与 React 19.3.1/JSDOM 29.1.1 运行 `node --test test/native-model-selector.integration.mjs`，点击打开菜单选择另一模型、选择明确推理力度、路由写入及回显通过。原客户端接 Alpha 同一测试因 useProjection 缺失报 TypeError。双版本静态预检 declared / structural / contract / docs 均 pass；普通 npm semver 核对两版 Schemastery peer 均满足。Provider 和设计系统展示使用测试夹具；未部署真实 Desktop。新增 Windows Node 24 双宿主 CI 门禁，旧 rc.1 与原平台 PDF 车道保留。空壳锁回归以真实目录 mtime 和受控判定时钟确认 249ms 拒绝、251ms 接管，不使用 CI 实际耗时推断租约判据。
 
