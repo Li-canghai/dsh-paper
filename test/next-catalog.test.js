@@ -4,6 +4,7 @@ import { join, relative } from 'node:path'
 import test from 'node:test'
 import { DatabaseSync } from 'node:sqlite'
 import { openStore, restoreStore } from '../lib/next-store.js'
+import { libraryMutation } from '../lib/next-library.js'
 import { references } from '../scripts/next-references.mjs'
 
 function fresh() {
@@ -15,6 +16,113 @@ function fresh() {
 const paper = name => ({ pdf: Buffer.from('PDF ' + name), pdfName: name + '.pdf',
   content: [{ type: 'text', page_idx: 0, text: '1 Orchard', text_level: 1 }],
   markdown: '<!-- b:p1-h1 -->\n# 1 Orchard', outline: 'outdated' })
+
+test('new collections use two trees and keep order, uniqueness and reverse membership through replay', () => {
+  const root = fresh(), store = openStore(root)
+  const ids = ['b', 'c', 'a'].map(c => c.repeat(64))
+  try {
+    for (const id of ids) store.addBibliography({ id, kind: 'bibliography', pdfName: id[0] })
+    store.setLibrary({ collections: ['y', 'a'].map(id => ({ id, name: id, parentId: null, documentIds: ids })) })
+    const db = new DatabaseSync(join(root, 'db/main.sqlite'), { readOnly: true })
+    try {
+      const names = db.prepare("PRAGMA index_list('collection_members')").all()
+      assert.deepEqual(names.filter(row => row.origin !== 'pk').map(row => row.name), ['member_order'])
+      const pk = db.prepare("PRAGMA table_info('collection_members')").all().map(row => [row.name, row.pk])
+      assert.deepEqual(pk, [['collection_id', 2], ['document_id', 1], ['slot', 0]])
+    } finally { db.close() }
+    assert.deepEqual(store.catalogPage({}).items.map(r => r.collectionIds), ids.map(() => ['a', 'y']))
+    const next = store.library()
+    next.collections[0].documentIds = [ids[2], ids[0], ids[2]]
+    store.setLibrary(next)
+    store.attach('owner', [ids[0], ids[1]], 'y')
+    assert.deepEqual(store.library().collections[0].documentIds, [ids[2], ids[0], ids[1]])
+  } finally { store.close() }
+  const copy = restoreStore(root, join(fresh(), 'copy'))
+  try {
+    assert.deepEqual(copy.library().collections.map(c => c.documentIds), [[ids[2], ids[0], ids[1]], ids])
+    assert.equal(copy.list({ collection: 'y' }).total, 3)
+  } finally { copy.close() }
+})
+
+test('UI and tool edits invalidate only affected counts and leave unchanged tag rows alone', async () => {
+  const root = fresh(), reader = openStore(root), writer = openStore(root)
+  const db = new DatabaseSync(join(root, 'db/main.sqlite'))
+  const [a, b] = ['a'.repeat(64), 'b'.repeat(64)]
+  const page = () => reader.catalogPage({})
+  const edit = (action, changes = {}) => libraryMutation(writer, new Map(), { documentId: a, action, ...changes })
+  const keys = () => db.prepare('SELECT * FROM facet_revision').get()
+  try {
+    for (const id of [a, b]) writer.addBibliography({ id, kind: 'bibliography', pdfName: id[0], item: { tags: ['Old'] } })
+    writer.setLibrary({ collections: [{ id: 'one', name: 'Group', parentId: null, documentIds: [a] }],
+      savedSearches: [{ id: 's', name: 'Starred', match: 'all', conditions: [{ field: 'starred', op: 'is', value: true }] }] })
+    db.exec(`CREATE TABLE touched(tag TEXT); CREATE TRIGGER tags_removed AFTER DELETE ON tags BEGIN
+      INSERT INTO touched VALUES(old.tag); END`)
+    const initial = page(), clocks = keys()
+    await edit('pin', { pinned: true })
+    assert.deepEqual(keys(), clocks)
+    assert.throws(() => reader.catalogPage({ revision: initial.revision }), /conflict/)
+    assert.equal(page().items[0].item.pinned, true)
+    await edit('star', { starred: true })
+    const star = page()
+    assert.equal(star.tags, initial.tags)
+    assert.equal(star.counts.starred, 1)
+    assert.equal(star.scopes['search:s'], 1)
+    assert.equal(keys().members, clocks.members)
+    await edit('opened', { advanceStatus: true })
+    const opened = page()
+    assert.equal(opened.counts.reading, 1)
+    assert.equal(opened.recent[0].id, a)
+    await edit('opened', { advanceStatus: true })
+    assert.equal(page().counts, opened.counts)
+    writer.item([a, b], { action: 'status', status: 'read' })
+    assert.equal(page().counts.read, 2)
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM touched').get().n, 0)
+    const before = page()
+    await edit('tag', { tag: 'New' })
+    assert.equal(page().counts, before.counts)
+    assert.equal(page().tags.find(t => t.tag === 'new').count, 1)
+    assert.equal(keys().members, clocks.members)
+    await edit('trash')
+    assert.equal(page().scopes['collection:one'], 0)
+    assert.equal(page().scopes['search:s'], 0)
+    assert.equal(page().counts.trashed, 1)
+    assert.deepEqual(page().tags.map(t => [t.tag, t.count]), [['old', 1]])
+  } finally { db.close(); reader.close(); writer.close() }
+})
+
+test('mixed catalog edits merge count changes and roll back every row on a final conflict', () => {
+  const root = fresh(), reader = openStore(root), writer = openStore(root)
+  const db = new DatabaseSync(join(root, 'db/main.sqlite'), { readOnly: true })
+  const keys = () => db.prepare('SELECT * FROM facet_revision').get()
+  const ids = ['a', 'b', 'c'].map(c => c.repeat(64))
+  try {
+    for (const id of ids) writer.addBibliography({ id, kind: 'bibliography', pdfName: id[0], item: { tags: ['Old'] } })
+    const patches = [{ tags: ['New', 'new'] }, { status: 'read' }, { pinned: true }]
+    const rows = ids.map((id, i) => {
+      const { version, item } = writer.get(id)
+      return { id, expected: version, changes: { item: { ...item, ...patches[i] } } }
+    })
+    reader.item([ids[2]], { action: 'star' })
+    const before = reader.catalogPage({}), initial = keys()
+    assert.throws(() => writer.updateCatalog({ rows }), /conflict/)
+    assert.deepEqual(reader.catalogPage({}), before)
+    assert.deepEqual(keys(), initial)
+    assert.equal(reader.list({ tag: 'new' }).total, 0)
+    const last = writer.get(ids[2])
+    rows[2].expected = last.version
+    rows[2].changes.item = { ...last.item, pinned: true }
+    const seq = writer.updateCatalog({ rows })
+    const page = reader.catalogPage({})
+    assert.deepEqual({ ...keys() }, { views: seq, tags: seq, members: initial.members })
+    assert.equal(page.counts.read, 1)
+    assert.equal(page.counts.starred, 1)
+    assert.deepEqual(page.tags.map(t => [t.tag, t.count]), [['new', 1], ['old', 2]])
+    assert.equal(page.items[0].id, ids[2])
+    assert(page.items.every(row => row.version === seq))
+    const reopened = openStore(root)
+    try { assert.deepEqual(reopened.catalogPage({}), page) } finally { reopened.close() }
+  } finally { db.close(); reader.close(); writer.close() }
+})
 
 test('time buckets refresh relative searches, not fixed text counts, until a peer edit', t => {
   const root = fresh(), store = openStore(root), peer = openStore(root)

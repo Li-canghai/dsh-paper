@@ -1,4 +1,4 @@
-// Offline comparison of full catalog pages. Optional: baseline lib directory, document count.
+// Offline comparison of full catalog pages. Optional: baseline lib directory, document count, 'edits'.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
@@ -40,10 +40,10 @@ for (const lib of builds) {
     }
     assert.equal(journal.verify().seq, Math.ceil(n / 256))
   } finally { journal.close() }
-  libraries.push({ root, openStore })
+  libraries.push({ root, openStore, lib })
 }
-console.log(process.version, process.versions.sqlite, n, 'main KiB', libraries.map(({ root }) =>
-  fs.statSync(join(root, 'db', 'main.sqlite')).size / 1024))
+const mainKiB = () => libraries.map(({ root }) => fs.statSync(join(root, 'db', 'main.sqlite')).size / 1024)
+console.log(process.version, process.versions.sqlite, n, 'main KiB', mainKiB())
 
 const dirs = Array.from({ length: 48 }, (_, i) => ({ id: 'c' + i, name: 'Group ' + i,
   parentId: i < 8 ? null : 'c' + i % 8, documentIds: [] }))
@@ -90,3 +90,48 @@ try {
     }
   }
 } finally { Date.now = now }
+
+// Optional write + refresh pass. Use the same non-time-dependent UI actions on each
+// build so the full response, including versions and recent items, can be compared.
+if (process.argv[4] === 'edits') {
+  const stores = []
+  try {
+    for (const { root, openStore, lib } of libraries) {
+      const { libraryMutation } = await import(pathToFileURL(join(lib, 'next-library.js')).href)
+      const store = openStore(root)
+      stores.push({ store, libraryMutation })
+      store.setLibrary({ collections: dirs }, store.library().version)
+      store.catalogPage({ limit: 50 })
+    }
+    for (const action of ['pin', 'star', 'tag', 'status-256']) {
+      const times = stores.map(() => [[], [], []])
+      for (let round = 0; round < 11; round++) {
+        const on = round % 2 === 0
+        const body = { documentId: ids[3], action: action === 'tag' && !on ? 'untag' : action,
+          pinned: on, starred: on, tag: 'extra' }
+        let expected
+        for (let step = 0; step < stores.length; step++) {
+          const k = (round + step) % stores.length
+          const { store, libraryMutation } = stores[k]
+          const start = performance.now()
+          if (action === 'status-256') store.item(ids.slice(0, 256), { action: 'status', status: on ? 'read' : 'unread' })
+          else await libraryMutation(store, null, body)
+          const written = performance.now()
+          const page = store.catalogPage({ limit: 50 })
+          const end = performance.now()
+          expected ??= page
+          assert.deepEqual(page, expected)
+          if (round >= 2) {
+            times[k][0].push(written - start)
+            times[k][1].push(end - written)
+            times[k][2].push(end - start)
+          }
+        }
+      }
+      for (const [i, mode] of ['write', 'refresh', 'combined'].entries()) {
+        console.log(action + '/' + mode, times.map(rows => +rows[i].sort((a, b) => a - b)[4].toFixed(3)))
+      }
+    }
+  } finally { for (const { store } of stores) store.close() }
+  console.log('after edits main KiB', mainKiB())
+}
