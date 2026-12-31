@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { join, relative } from 'node:path'
 import test from 'node:test'
+import { DatabaseSync } from 'node:sqlite'
 import { openStore, restoreStore } from '../lib/next-store.js'
 import { references } from '../scripts/next-references.mjs'
 
@@ -14,6 +15,92 @@ function fresh() {
 const paper = name => ({ pdf: Buffer.from('PDF ' + name), pdfName: name + '.pdf',
   content: [{ type: 'text', page_idx: 0, text: '1 Orchard', text_level: 1 }],
   markdown: '<!-- b:p1-h1 -->\n# 1 Orchard', outline: 'outdated' })
+
+test('time buckets refresh relative searches, not fixed text counts, until a peer edit', t => {
+  const root = fresh(), store = openStore(root), peer = openStore(root)
+  const id = 'c'.repeat(64)
+  let clock = Date.parse('2026-03-02T00:00:00Z')
+  t.mock.method(Date, 'now', () => clock)
+  try {
+    peer.addBibliography({ id, kind: 'bibliography', pdfName: 'Example', title: 'Moon',
+      item: { added: '2026-03-01T00:00:05Z' } })
+    peer.setLibrary({ savedSearches: [
+      { id: 'm', name: 'Moon', match: 'all', conditions: [{ field: 'title', op: 'contains', value: 'moon' }] },
+      { id: 'd', name: 'Day', match: 'any', conditions: [{ field: 'added', op: 'last-days', value: 1 }] },
+    ] })
+    const prepare = DatabaseSync.prototype.prepare
+    let textCounts = 0
+    t.mock.method(DatabaseSync.prototype, 'prepare', function (sql) {
+      if (sql.includes('catalog_fold') && sql.includes('COUNT(*)')) textCounts++
+      return prepare.call(this, sql)
+    })
+    const read = () => { const { scopes } = store.catalogPage({}); return [scopes['search:m'], scopes['search:d']] }
+    assert.deepEqual(read(), [1, 1])
+    clock += 30000
+    assert.deepEqual(read(), [1, 0])
+    assert.equal(textCounts, 1)
+    peer.updateCatalog({ rows: [{ id, expected: peer.get(id).version, changes: { title: 'Sun' } }] })
+    assert.deepEqual(read(), [0, 0])
+    assert.equal(textCounts, 2)
+  } finally { peer.close(); store.close() }
+})
+
+test('new primary covers view counts and indexes only PDFs that still need text', () => {
+  const root = fresh(), store = openStore(root)
+  const id = 'a'.repeat(64)
+  try {
+    store.addBibliography({ id, kind: 'bibliography', pdfName: 'No PDF', item: { starred: true } })
+    const db = new DatabaseSync(join(root, 'db/main.sqlite'), { readOnly: true })
+    try {
+      const columns = db.prepare("PRAGMA index_info('papers_status')").all().map(row => row.name)
+      assert.deepEqual(columns, ['trashed', 'status', 'starred'])
+      const sql = db.prepare("SELECT sql FROM sqlite_schema WHERE name='sources_unmarked'").get().sql
+      assert.match(sql, /WHERE count=0 AND pack<>''/)
+    } finally { db.close() }
+    assert.deepEqual(store.search({ query: 'anything', trashed: false }).unmarked, [])
+    const blank = store.add({ pdf: Buffer.from('%PDF-1.6 blank'), pdfName: 'blank.pdf' })
+    assert.deepEqual(store.search({ query: 'anything', trashed: false }).unmarked, ['blank.pdf'])
+    store.item([blank.id], { action: 'trash' })
+    assert.deepEqual(store.search({ query: 'anything', trashed: false }).unmarked, [])
+    assert.equal(store.catalogPage({}).counts.starred, 1)
+  } finally { store.close() }
+})
+
+test('facet counts agree across nested and empty collections, orphan members, trash and peer changes', () => {
+  const root = fresh(), store = openStore(root), peer = openStore(root)
+  try {
+    const ids = Array.from({ length: 10 }, (_, i) => String(i).repeat(64))
+    const collections = Array.from({ length: 24 }, (_, i) => ({ id: 'group' + i, name: 'Group ' + i,
+      parentId: i === 1 ? 'group0' : i > 1 && i < 10 ? 'group1' : null,
+      documentIds: i < 10 ? [ids[i], ids[0], ids[9]] : [] }))
+    peer.setLibrary({ collections })
+    assert.equal(store.catalogPage({}).scopes['collection:group0'], 0)
+    for (const [i, id] of ids.slice(0, 9).entries()) peer.addBibliography({ id, kind: 'bibliography',
+      pdfName: 'Book' + i, item: { tags: i ? ['A', '中文'] : [], starred: i % 2 === 0 } })
+    const check = () => {
+      const page = store.catalogPage({})
+      for (const { id } of collections) {
+        assert.equal(page.scopes['collection:' + id], peer.list({ collection: id }).total, id)
+      }
+      for (const { tag, count } of page.tags) assert.equal(count, peer.list({ tag }).total)
+      assert.equal(page.counts.starred, peer.list({ starred: true }).total)
+      assert.equal(page.scopes['view:unfiled'], peer.list({ unfiled: true }).total)
+      return page
+    }
+    const initial = check()
+    assert.equal(initial.scopes['collection:group0'], 9)
+    assert.deepEqual(initial.tags.map(row => [row.tag, row.count]), [['a', 8], ['中文', 8]])
+    peer.item([ids[0], ids[4]], { action: 'trash' })
+    assert.equal(check().scopes['collection:group1'], 7)
+    peer.item([ids[1]], { action: 'star', starred: true })
+    assert.equal(check().counts.starred, 4)
+    peer.item(ids.slice(0, 9), { action: 'trash' })
+    assert.deepEqual(check().tags, [])
+    peer.setLibrary({ collections: [] }, peer.library().version)
+    peer.item([ids[1]], { action: 'restore' })
+    assert.equal(store.catalogPage({}).scopes['view:unfiled'], 1)
+  } finally { peer.close(); store.close() }
+})
 
 test('catalog pages keep pinned, missing and tied keys ordered across filters and version changes', () => {
   const store = openStore(fresh())

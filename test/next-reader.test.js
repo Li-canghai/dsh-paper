@@ -122,6 +122,33 @@ test('flat snapshots materialize only visited block headers, even for overlappin
   assert.equal(visited.length, 100)
 })
 
+test('a collected navigation entry reloads without discarding the active snapshot', t => {
+  let live = true, reads = 0
+  const original = WeakRef.prototype.deref
+  const pack = { cacheKey: 'collectible-navigation', length: 5, read(i) {
+    if (i === 0) return { layoutVersion: 3, size: 1, raw: 1, base: 2, firstHeading: -1, special: [] }
+    assert.equal(i, 3)
+    reads++
+    return { ids: ['p1-p1'], pages: [[1, [0]]], starts: { 1: 'p1-p1' }, lastPage: 1, headings: [] }
+  } }
+  const first = readerSource(pack, 0)
+  assert.equal(first.indexOf('p1-p1'), 0)
+  assert.equal(readerSource(pack, 0).pages().lastPage, 1)
+  assert.equal(reads, 1)
+  t.mock.method(WeakRef.prototype, 'deref', function () {
+    const index = original.call(this)
+    return !live && index?.starts?.[1] === 'p1-p1' ? undefined : index
+  })
+  live = false
+  assert.equal(first.pages().starts[1], 'p1-p1')
+  assert.equal(reads, 1)
+  assert.equal(readerSource(pack, 0).indexOf('p1-p1'), 0)
+  assert.equal(reads, 2)
+  live = true
+  assert.equal(readerSource(pack, 0).indexOf('p1-p1'), 0)
+  assert.equal(reads, 2)
+})
+
 test('segmented navigation builds only requested lookups and reuses uncached directories within a snapshot', () => {
   let reads = 0, ids = 0, pages = 0
   const pack = { length: 6, read(i) {
