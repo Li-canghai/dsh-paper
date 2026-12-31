@@ -999,6 +999,40 @@ test('taskSummaryOf:用 finished/total 算一位小数，不拿取整 percent �
   assert.equal(client.taskSummaryOf({ total: 5, finished: 5, percent: 100 }, null).label, '任务', '全部完成时显示「任务」')
 })
 
+test('任务浮层:换到行首、行中或窄栏时仍贴住按钮并留在列表内', async t => {
+  const { render } = await openLibrary(t)
+  const pop = byClass(render(), 'paper-task-pop')
+  const list = { clientWidth: 640, clientHeight: 500 }
+  const style = {}
+  const entry = { offsetParent: list, offsetLeft: 12, offsetTop: 50, offsetWidth: 48, offsetHeight: 32,
+    querySelector: selector => selector === '.paper-task-popover' ? { style } : null }
+  const event = { currentTarget: entry }
+  pop.props.onMouseEnter(event)
+  assert.equal(style.left, '0px', '第二行首原来会伸出左边界 240px')
+  assert.equal(style.width, '300px')
+  assert.equal(style.maxHeight, '410px', '浮层内可滚动到最后一项')
+  entry.offsetLeft = 510
+  entry.offsetWidth = 118
+  pop.props.onFocus(event)
+  assert.equal(style.left, '-182px', '空间足够时继续右对齐长按钮')
+  entry.offsetLeft = 108
+  list.clientWidth = 260
+  list.clientHeight = 220
+  pop.props.onMouseEnter(event)
+  assert.equal(style.width, '236px')
+  assert.equal(style.left, '-96px', '按钮在行中，浮层两边各留 12px')
+  assert.equal(style.maxHeight, '130px')
+  entry.offsetTop = 164
+  pop.props.onFocus(event)
+  assert.equal(style.top, 'auto')
+  assert.equal(style.bottom, '100%', '下方过窄时贴着按钮上边缘展开')
+  assert.equal(style.maxHeight, '156px')
+  entry.offsetTop = 12
+  pop.props.onMouseEnter(event)
+  assert.equal(style.top, '100%')
+  assert.equal(style.bottom, 'auto', '回到第一行不保留旧位置')
+})
+
 test('任务浮层:不做锁定或强制常驻,Esc 释放焦点以便移出即收起', async t => {
   const { render } = await openLibrary(t, { translationQueue: { pending: 2, running: 0 } })
   const pop = () => byClass(byClass(render(), 'paper-lib-head'), 'paper-task-pop')
@@ -1504,6 +1538,10 @@ test('Delete 仅移除当前集合归属；输入框内不触发，彩色标签�
   catWith(render(),'统计').props.onClick();libRows(render())[0].props.onClick()
   const keyboard=()=>byClass(render(),'paper-lib-list').props.onKeyDown
   keyboard()({key:'Delete',target:{tagName:'INPUT'},preventDefault(){}})
+  const task = { tagName: 'BUTTON', closest: selector => selector === '.paper-task-pop' }
+  for (const key of ['ArrowDown', 'ArrowUp', 'Delete', '1']) {
+    keyboard()({ key, target: task, preventDefault: () => assert.fail('任务浮层内滚动和操作不应触发列表快捷键') })
+  }
   assert.equal(libPosts(calls).length,0)
   keyboard()({key:'1',target:{tagName:'SECTION'},preventDefault(){}})
   await settle()
