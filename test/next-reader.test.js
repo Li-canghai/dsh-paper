@@ -14,6 +14,42 @@ function fresh() {
   return fs.mkdtempSync(join(tmp, 'reader-test-'))
 }
 
+test('medium flat papers share a bounded search frame without changing rows or legacy writes', () => {
+  const root = fresh(), legacy = fresh()
+  markLegacy(legacy, 3)
+  const input = longPaper(16)
+  input.markdown = '前言\r\n' + input.markdown.replaceAll('\n', '\r\n') + '  '
+  assert(input.markdown.length > 8192 && input.markdown.length < 32768)
+  let baseline
+  for (const dir of [legacy, root]) {
+    const store = openStore(dir)
+    try {
+      const ref = store.add(input)
+      const path = join(dir, 'packs', ref.pack + '.pack')
+      const file = fs.readFileSync(path)
+      assert.equal(file.readUInt32LE(file.length - 8), dir === root ? 1 : 2)
+      const pack = openPack(dir, ref.pack)
+      try {
+        assert.equal(pack.length, ref.count + 1)
+        const rows = Array.from({ length: pack.length }, (_, i) => pack.read(i))
+        baseline ??= rows
+        assert.deepEqual(rows, baseline)
+      } finally { pack.close() }
+      const data = store.read(ref.id)
+      for (const key of ['markdown', 'content', 'translation']) assert.deepEqual(data[key], input[key])
+      assert.equal(store.verify().documents, 1)
+    } finally { store.close() }
+  }
+  const store = openStore(fresh())
+  try {
+    const large = longPaper(44)
+    const ref = store.add(large)
+    const file = fs.readFileSync(join(store.root, 'packs', ref.pack + '.pack'))
+    assert.equal(file.readUInt32LE(file.length - 8), 2, 'over-budget tail must stay separate')
+    assert.equal(store.read(ref.id).markdown, large.markdown)
+  } finally { store.close() }
+})
+
 test('irregular Markdown shares exact bodies, keeps original gaps, and verifies with one frame pass', t => {
   const root = fresh(), store = openStore(root), input = longPaper(512)
   t.after(() => store.close())

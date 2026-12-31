@@ -15,6 +15,40 @@ const paper = name => ({ pdf: Buffer.from('PDF ' + name), pdfName: name + '.pdf'
   content: [{ type: 'text', page_idx: 0, text: '1 Orchard', text_level: 1 }],
   markdown: '<!-- b:p1-h1 -->\n# 1 Orchard', outline: 'outdated' })
 
+test('catalog pages keep pinned, missing and tied keys ordered across filters and version changes', () => {
+  const store = openStore(fresh())
+  try {
+    const ids = Array.from({ length: 18 }, (_, i) => (31 - i).toString(16).padStart(64, '0'))
+    for (const [i, id] of ids.entries()) {
+      store.addBibliography({ id, kind: 'bibliography', pdfName: ['Same', 'same', 'A', '书'][i % 4] + '.pdf',
+        year: i % 5 ? String(2010 + i % 2) : '', title: '研究 ' + i,
+        item: { pinned: i % 7 === 0, tags: i % 6 ? ['Test'] : [], status: i % 11 ? 'read' : 'unread',
+          lastOpened: i % 3 ? null : '2021-06-01T00:00:00.000Z' } })
+    }
+    store.item([ids[13]], { action: 'trash' })
+    store.item([ids[2]], { action: 'star', starred: true })
+    const all = ids.map(id => store.get(id))
+    for (const [order, key] of [['title', r => r.pdfName.toLowerCase()], ['opened', r => r.item.lastOpened ? 0 : 1],
+      ['year-asc', r => r.year ? +r.year : Infinity], ['year-desc', r => r.year ? -r.year : Infinity], ['added', () => 0]]) {
+      const matches = all.filter(r => r.item.status === 'read' && r.item.tags.includes('Test'))
+        .sort((a, b) => b.item.pinned - a.item.pinned || (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0) || a.id.localeCompare(b.id))
+      const sorted = matches.filter(r => !r.item.trashed)
+      const req = { order, query: '研究', status: 'read', tags: ['test'], documentIds: ids, limit: 3 }
+      const page = store.catalogPage(req)
+      assert.equal(page.total, sorted.length)
+      for (let offset = 0; offset < sorted.length + 3; offset += 3) {
+        const expected = sorted.slice(offset, offset + 3)
+        assert.deepEqual(store.list({ ...req, offset }).items, expected)
+        const lite = store.catalogPage({ ...req, revision: page.revision, offset, lite: true })
+        assert.deepEqual(lite.items.map(r => [r.id, r.version]), expected.map(r => [r.id, r.version]))
+      }
+      assert.deepEqual(store.catalogPage({ ...req, offset: 99 }).items.map(r => r.id), sorted.slice(-3).map(r => r.id))
+      assert.deepEqual(store.list({ ...req, includeTrashed: true, offset: matches.length - 2 }).items, matches.slice(-2))
+      assert.deepEqual(store.list({ order, offset: all.length - 2, limit: 3 }).items, store.list({ order, limit: 50 }).items.slice(-1))
+    }
+  } finally { store.close() }
+})
+
 test('one catalog decision rolls back stale collection and item changes; replay restores session and version', () => {
   const dir = fresh(), root = join(dir, 'store'), store = openStore(root), other = openStore(root)
   let a, b, version

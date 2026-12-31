@@ -55,6 +55,20 @@ packTest('byte boundaries, oversized rows, nested values, two independent window
   assert.deepEqual(b.read(2), rows[2])
 })
 
+packTest('decompression sizes the first chunk to the checked frame, bounded even for oversized rows', t => {
+  const root = fixture()
+  const rows = ['中', 'a'.repeat(32766), 'b'.repeat(65534), 'c'.repeat(200000)]
+  const pack = writePack(root, rows, { frameBytes: 1 })
+  const limits = [], decode = zlib.zstdDecompressSync
+  t.mock.method(zlib, 'zstdDecompressSync', (bytes, options) => {
+    limits.push([options.maxOutputLength, options.chunkSize])
+    return decode(bytes, options)
+  })
+  const reader = openPack(root, pack.id)
+  try { assert.deepEqual(rows.map((_, i) => reader.read(i)), rows) } finally { reader.close() }
+  assert.deepEqual(limits, [[5, 1024], [32768, 32769], [65536, 65537], [200002, 65537]])
+})
+
 packTest('default 64 KiB target, compression and measured read amplification', t => {
   const root = fixture()
   const rows = Array.from({ length: 2048 }, (_, i) => ({ i,
