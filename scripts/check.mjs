@@ -1,7 +1,9 @@
-import { readdirSync } from 'node:fs'
+import { readdirSync, readFileSync, unlinkSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
-import { spawn, spawnSync } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
+import { tmpdir } from 'node:os'
+import { randomUUID } from 'node:crypto'
 import { createTapFailureCollector, formatTapFailureSummary } from './tap-failures.mjs'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
@@ -38,25 +40,22 @@ if (process.env.DSH_PAPER_TEST_SUMMARY !== '1') {
   const tests = spawnSync(process.execPath, ['--test', '--test-concurrency=4', ...testFiles], { cwd: root, stdio: 'inherit' })
   process.exit(tests.status ?? 1)
 }
-// CI tees TAP through this parser so every not-ok test number can be repeated at
-// the very end. Force TAP: some CI terminals otherwise select the spec reporter.
+// CI collects every not-ok test number so it can be repeated at the very end.
+// Keep the live TAP on inherited stdout: relaying it through another Node process
+// can stall on Windows CI. A second built-in reporter writes the same TAP to a
+// private file; only that file is parsed after the run exits. The per-test limit
+// makes an unresponsive test fail by name instead of holding the job open.
+const tapFile = join(tmpdir(), `dsh-paper-tap-${process.pid}-${randomUUID()}.tap`)
+const tests = spawnSync(process.execPath, ['--test', '--test-reporter=tap', '--test-reporter-destination=stdout',
+  '--test-reporter=tap', `--test-reporter-destination=${tapFile}`, '--test-timeout=300000', '--test-concurrency=4', ...testFiles],
+  { cwd: root, stdio: 'inherit' })
+if (tests.error) console.error('测试运行器无法启动：' + (tests.error.message ?? String(tests.error)))
+let tap = null
+try { tap = readFileSync(tapFile, 'utf8') } catch { /* The summary below reports the missing TAP. */ }
+try { unlinkSync(tapFile) } catch { /* A missing private report needs no cleanup. */ }
 const collector = createTapFailureCollector()
-const tests = spawn(process.execPath, ['--test', '--test-reporter=tap', '--test-concurrency=4', ...testFiles], {
-  cwd: root,
-  stdio: ['inherit', 'pipe', 'inherit'],
-})
-let launchError = null
-tests.on('error', error => { launchError = error })
-tests.stdout.on('data', chunk => { process.stdout.write(chunk); collector.push(chunk) })
-const status = await new Promise(resolve => {
-  tests.on('close', (code, signal) => resolve(code ?? (signal ? 1 : 0)))
-})
-collector.end()
-if (launchError !== null) {
-  console.error('测试运行器无法启动：' + (launchError.message ?? String(launchError)))
-  process.exit(1)
-}
+if (tap !== null) { collector.push(tap); collector.end() }
 const failures = collector.failures()
 if (failures.length > 0) process.stdout.write(formatTapFailureSummary(failures))
-else if (status !== 0) process.stdout.write('测试未通过，但日志中没有可汇总的 TAP not-ok 条目。\n')
-process.exitCode = status
+else if (tests.status !== 0) process.stdout.write('测试未通过，但日志中没有可汇总的 TAP not-ok 条目。\n')
+process.exitCode = tests.status ?? 1
