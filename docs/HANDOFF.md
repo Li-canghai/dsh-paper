@@ -22,9 +22,12 @@ DSH 支持范围为 `>=0.4.0-rc.1 <=0.9.0-rc.1`，由宿主按预发布版本一
 
 ## 验证
 
-- 2027-01-01，Linux x64 / Node 24.24.0：首轮适配提交在四组精确发布的宿主包各运行 `npm run check`，源/产物、语法、注册冒烟和全量各 2599 通过、4 项 Windows 专属跳过、0 失败。补跑 `node --test test/released-host.integration.mjs test/native-model-selector.integration.mjs` 各 4/4：边界、真实 Loader / ConfigEditor / Fetch 迁移、JobsLocal、原生模型选择与力度回显。永久删除的事件夹具核对多项命中、非命中、错误、重复和读取期间的选择变更；确认未扫描全部会话，也不删除论文。未连在线模型、MinerU 或 Desktop。；本轮索引点查修订以新的门禁结果为准。
-- 性能基线 `40cb9e06`；两个规模各 17 轮 A/A/B，每轮换序、前两轮不计，精确宿主 0.4.1-alpha.2。运行 `node scripts/bench-host-compat.mjs <基线工作树> 1024 17` 与 `2048 17`；首屏含插件加载和实际 Fetch 目录页，再记首窗及同进程 15 次热读。Linux 峰值 RSS 取子进程自身 `/proc/self/status` 的 VmHWM，其他系统不填；目录页与首窗 RSS 分开记录。不清系统缓存，不测 UI 绘制。旧峰值和 RSS 统计已撤回，原始数据将在修正版工作树复跑后补齐。
-- 删除回执只读查询复现：`node scripts/bench-session-receipts.mjs`，同一个内存 SQLite 库 20 会话 × 4 组 × 每组 2500 关联，两种查询轮流测 17 次，输出逐项核对。不计宿主存在性查询及持久化删除操作，逐轮数据待复跑。
+- 2027-01-01，初次适配源码 `f866710`：Linux x64 / Node 24.24.0，四组发布宿主各跑 `npm run check`，均 2599 通过、4 项 Windows 专属跳过、0 失败；发布包定向各 4/4。
+- 版本点查修订源码 [`8e8945f`](https://github.com/Li-canghai/dsh-paper/commit/8e8945f65fa7ddb4aca3cdd15d85a3e8a61963ea)：Linux 上精确宿主 0.4.1-alpha.2 的 `npm run check` 2600 通过、4 项 Windows 专属跳过、0 失败；发布包定向 4/4，含新旧选择点查的定向 16/16。删除夹具覆盖多项命中、全未命中、重复、存储读取失败、版本竞争、旧记录版本 0 与重放。在旧草稿源码跑新夹具，因读取了论文关联列表而失败。该源码的 [六项 CI](https://github.com/Li-canghai/dsh-paper/actions/runs/53137332482) 全部通过，包含四个精确发布宿主的 Windows 全量与集成、Windows Node 26 翻译锁和并发请求、Ubuntu 真实 PDF 字形及选择像素回归。本次性能证据补录不改变运行时代码、配置或门禁；未部署 Desktop 或调用在线模型、MinerU。
+- 性能基线 `40cb9e06`；两个规模各 17 轮 A/A/B，每轮换序、前两轮不计，精确宿主 0.4.1-alpha.2、Node 24.24.0、SQLite 3.54.1、Linux x64，Intel Xeon Platinum 8573C（9 个可用 CPU）。两个工作树装同一宿主测试夹具后运行 `node scripts/bench-host-compat.mjs <基线工作树> 1024 17` 与 `2048 17`。每库另含一篇 9411 段长文；首屏计入插件加载和实际 Fetch 目录页，随后首窗及同进程 15 次热读。不清操作系统缓存，不测 UI 绘制。Linux 峰值 RSS 取子进程自身 `/proc/self/status` 的 VmHWM，截止热读和 GC 后、未卸载时；其他系统不填峰值。目录页、首窗的 RSS 分别记录。
+- 1025 / 2049 篇配对库容量分别为 13,861,980 / 16,742,655 B，基线、对照、新版一致；首窗 24 块均读取 49,973 B（JS 同步读取，不含 SQLite 内部 I/O），响应摘要一致。同轮候选减去两次基线平均值的差值中位数（小库 / 大库）：首次目录页 −3.118 / −9.531 ms，首窗 −0.797 / −1.045 ms，热目录页 −0.008 / −0.113 ms，热窗 −0.244 / −0.404 ms。
+- 两库首次目录页瞬时 RSS 差 +296 / +134 KiB，扣掉宿主启动后 +366 / +236 KiB（对应 A/A 绝对差中位 308 / 392 KiB、最大 900 / 1004 KiB），同期堆已用量差 −349 / −379 KiB；首窗瞬时 RSS 差 +324 / +86 KiB。热读 GC 后 RSS −314 / −170 KiB、堆 −25 / −25 KiB；子进程峰值 RSS −386 / −276 KiB（对应 A/A 绝对差中位 588 / 404 KiB）。首读的瞬时 RSS 差没有随库规模增长，热读与峰值未观察到增加。[原始逐轮数据](benchmarks/dsh-0.4.1-alpha.2.csv)。
+- 删除回执只读查询：`node scripts/bench-session-receipts.mjs`，同一个内存 SQLite 库 20 会话 × 4 组 × 每组 2500 关联，两种查询轮流测 17 次，前两次预热，输出逐项一致。命中时读取全部关联再取版本的中位耗时 121.420 ms，直接索引点查 0.082 ms；20 个全未命中 0.366 → 0.026 ms。不计宿主存在性查询及持久化删除操作。[原始数据](benchmarks/dsh-0.4.1-alpha.2-receipts.json)。
 
 - 在插件目录分别运行 `node --test test/gloss.test.js` 和 `node --test test/reader-view.test.js`，验证分句顺序、时长无关的即时派发、迟到回复和取消。仓库根的 `node Plugins/dsh-model/scripts/benchmark-hymt.mjs --suite GA` 实测本机单次翻译及整篇回归。
 
