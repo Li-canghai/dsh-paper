@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { API_BASE, apply } from '../lib/index.js'
 import { openStore, restoreStore } from '../lib/next-store.js'
+import { openJournal } from '../lib/next-journal.js'
+import { schema } from '../lib/next-state.js'
 import { DEFAULT_SETTINGS } from '../lib/storage.js'
 
 function fixture() {
@@ -122,6 +125,41 @@ test('stale sweep cannot remove a concurrently modified session or a paper', () 
   } finally { other.close(); store.close() }
   const copy = restoreStore(root, join(dir, 'pruned'))
   try { assert.deepEqual(copy.sessionOwners(), []); assert.ok(copy.get(id)) } finally { copy.close() }
+})
+
+test('session deletion lookup reads only version rows and legacy indexed existence, preserving replay', t => {
+  const { root, dir, id } = fixture(), store = openStore(root), journal = openJournal(join(root, 'db'), schema)
+  t.after(() => { journal.close(); store.close() })
+  const unknown = Array.from({ length: 64 }, (_, i) => 'unknown-' + i)
+  assert.deepEqual(store.sessionVersions(unknown), [], 'before any session tables exist')
+  journal.commit({ format: 1, type: 'selection', owner: 'legacy', selected: true, refs: [{ id, expected: store.get(id).version }] })
+  assert.deepEqual(store.sessionVersions(['legacy', ...unknown]), [{ owner: 'legacy', version: 0 }])
+  store.attach('current', [id])
+  store.attach('empty', [id])
+  store.detach('empty', [id], store.session('empty').version)
+  assert.deepEqual(store.session('empty').value.documentIds, [])
+  const version = store.session('current').version, emptyVersion = store.session('empty').version
+  const prepare = DatabaseSync.prototype.prepare, queries = []
+  const spy = t.mock.method(DatabaseSync.prototype, 'prepare', function (sql) {
+    if (/\bFROM (?:session_state|session_links|selections)\b/.test(sql)) queries.push(sql)
+    return prepare.call(this, sql)
+  })
+  assert.deepEqual(store.sessionVersions(['legacy', 'current', 'current', ...unknown, 'empty']),
+    [{ owner: 'legacy', version: 0 }, { owner: 'current', version }, { owner: 'empty', version: emptyVersion }])
+  const pointReads = ['SELECT version FROM session_state WHERE owner=?', 'SELECT 1 FROM selections WHERE owner=? LIMIT 1']
+  assert.deepEqual(queries, pointReads, 'prepare once per table, no link-list reads even for many misses')
+  queries.length = 0
+  assert.deepEqual(store.sessionVersions(unknown), [])
+  assert.deepEqual(queries, pointReads, 'all-miss batch uses the same indexed lookup')
+  spy.mock.restore()
+  for (const sql of pointReads) assert.match(journal.db.prepare('EXPLAIN QUERY PLAN ' + sql).get('legacy').detail, /^SEARCH /)
+  store.pruneSession('legacy', 0)
+  assert.deepEqual(store.sessionVersions(['legacy', 'current']), [{ owner: 'current', version }])
+  const copy = restoreStore(root, join(dir, 'legacy-prune-replay'))
+  t.after(() => copy.close())
+  assert.deepEqual(copy.sessionVersions(['legacy', 'current', 'empty']),
+    [{ owner: 'current', version }, { owner: 'empty', version: emptyVersion }])
+  assert.ok(copy.get(id))
 })
 
 test('HTTP metadata and grouped marks share store versions, keep anchors and recover without sidecars', async () => {

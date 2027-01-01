@@ -10,6 +10,19 @@ import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const load = (tree, file) => import(pathToFileURL(join(tree, file)).href)
+const memoryKiB = () => {
+  const { rss, heapUsed } = process.memoryUsage()
+  return { rssKiB: rss / 1024, heapKiB: heapUsed / 1024 }
+}
+function peakRssKiB() {
+  // Unlike getrusage().ru_maxrss, Linux VmHWM describes this executable's
+  // address space and does not include the seeding parent's pre-exec RSS.
+  // Do not substitute a possibly inherited high-water mark on other systems.
+  if (process.platform !== 'linux') return null
+  const match = /^VmHWM:\s+(\d+) kB$/m.exec(fs.readFileSync('/proc/self/status', 'utf8'))
+  assert(match, 'Expected Linux process-local VmHWM')
+  return Number(match[1])
+}
 
 async function measure(tree, library, legacy, ref) {
   const require = createRequire(join(tree, 'package.json'))
@@ -25,7 +38,7 @@ async function measure(tree, library, legacy, ref) {
     assert.equal(response.status, 200, path)
     return response.json()
   }
-  const hostRssKiB = process.memoryUsage().rss / 1024
+  const hostMemory = memoryKiB()
   const totalStart = performance.now(), cpu = process.cpuUsage()
   const paper = await load(tree, 'lib/index.js')
   await start({ inject: paper.inject, apply: scope => paper.apply(scope, {
@@ -34,6 +47,7 @@ async function measure(tree, library, legacy, ref) {
   const pagePath = '/library?page=1&limit=50&offset=0'
   const page = await get(pagePath)
   const firstMs = performance.now() - totalStart
+  const firstPageMemory = memoryKiB()
   assert.equal(page.items.length, 50)
   const offset = Math.floor(ref.count / 2)
   const path = '/next-window?id=' + ref.id + '&offset=' + offset + '&version=' + ref.version
@@ -46,7 +60,7 @@ async function measure(tree, library, legacy, ref) {
   assert.equal(reader.blocks.length, 24)
   assert.equal(reader.total, ref.count)
   const { user, system } = process.cpuUsage(cpu)
-  const firstRssKiB = process.memoryUsage().rss / 1024
+  const firstWindowMemory = memoryKiB()
   const samples = { page: [], window: [] }
   for (let i = 0; i < 15; i++) {
     const startPage = performance.now()
@@ -61,12 +75,16 @@ async function measure(tree, library, legacy, ref) {
   const warmPageMs = samples.page.sort((a, b) => a - b)[7]
   const warmWindowMs = samples.window.sort((a, b) => a - b)[7]
   globalThis.gc?.()
-  const warmHeapKiB = process.memoryUsage().heapUsed / 1024
-  const maxRssKiB = process.resourceUsage().maxRSS
+  const warmMemory = memoryKiB()
+  const maxRssKiB = peakRssKiB()
   await ctx.fiber.dispose()
   const digest = createHash('sha256').update(JSON.stringify([page.total, page.items.map(row => row.documentId), reader.blocks])).digest('hex')
   return { firstMs, windowMs, warmPageMs, warmWindowMs, cpuMs: (user + system) / 1000,
-    firstRssKiB, addedRssKiB: firstRssKiB - hostRssKiB, warmHeapKiB, maxRssKiB, windowBytes, digest,
+    hostRssKiB: hostMemory.rssKiB, hostHeapKiB: hostMemory.heapKiB,
+    firstPageRssKiB: firstPageMemory.rssKiB, firstPageAddedRssKiB: firstPageMemory.rssKiB - hostMemory.rssKiB,
+    firstPageHeapKiB: firstPageMemory.heapKiB, firstWindowRssKiB: firstWindowMemory.rssKiB,
+    firstWindowAddedRssKiB: firstWindowMemory.rssKiB - hostMemory.rssKiB, firstWindowHeapKiB: firstWindowMemory.heapKiB,
+    warmRssKiB: warmMemory.rssKiB, warmHeapKiB: warmMemory.heapKiB, maxRssKiB, windowBytes, digest,
     host: require('@deepseek-ai/dsh-client-connection/package.json').version }
 }
 
@@ -125,12 +143,14 @@ if (process.argv[2] === 'sample') {
     platform: process.platform, arch: process.arch, cold: 'fresh process; OS cache not flushed',
     warm: '15 repeats of the same catalog page and reader window in each process',
     paired: 'same input, rotating ABC orders, A baseline/A control on candidate seeds/B branch',
+    peakRss: process.platform === 'linux' ? 'child /proc/self/status VmHWM, through warm requests and GC' : 'unavailable',
     raw: Object.fromEntries(Object.entries(data).map(([name, { samples }]) => [name, samples])) }
   for (const [name, { library, samples }] of Object.entries(data)) {
     for (const s of samples) assert.deepEqual([s.host, s.digest, s.windowBytes], [sample.host, sample.digest, sample.windowBytes])
     const { bytes } = capacity(library)
     const stats = { bytes, windowBytes: sample.windowBytes, digest: sample.digest }
-    for (const key of ['firstMs', 'windowMs', 'warmPageMs', 'warmWindowMs', 'cpuMs', 'firstRssKiB', 'addedRssKiB', 'warmHeapKiB', 'maxRssKiB']) {
+    for (const key of ['firstMs', 'windowMs', 'warmPageMs', 'warmWindowMs', 'cpuMs', 'hostRssKiB', 'hostHeapKiB', 'firstPageRssKiB', 'firstPageAddedRssKiB', 'firstPageHeapKiB', 'firstWindowRssKiB', 'firstWindowAddedRssKiB', 'firstWindowHeapKiB', 'warmRssKiB', 'warmHeapKiB', 'maxRssKiB']) {
+      if (samples[0][key] === null) { stats[key] = null; continue }
       const values = samples.map(s => s[key]).sort((a, b) => a - b)
       stats[key] = { p50: +values[Math.floor(values.length / 2)].toFixed(3), max: +values.at(-1).toFixed(3) }
     }

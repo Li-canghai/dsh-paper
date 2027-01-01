@@ -96,25 +96,32 @@ test('published ' + version + ': activate the new store through Loader, ConfigEd
   assert.deepEqual(attached('removed'), [ref.id], 'stop and release must not prune')
   statCalls.length = 0
   const prepare = DatabaseSync.prototype.prepare
-  const scans = []
+  const scans = [], linkReads = []
+  let deleting = false
   t.mock.method(DatabaseSync.prototype, 'prepare', function (sql) {
     if (/SELECT (?:DISTINCT )?owner, (?:version|0 AS version) FROM/.test(sql)) scans.push(sql)
+    if (deleting && /^SELECT\b[\s\S]*\bFROM session_links\b/.test(sql)) linkReads.push(sql)
     return prepare.call(this, sql)
   })
-  await ctx.parallel('workspace/session-deleted', { sessionIds: ['removed', 'removed-second', 'unreadable', 'not-deleted', 'unrelated'] })
+  const deleted = sessionIds => {
+    deleting = true
+    return ctx.parallel('workspace/session-deleted', { sessionIds }).finally(() => { deleting = false })
+  }
+  await deleted(['removed', 'removed-second', 'unreadable', 'not-deleted', 'unrelated'])
   assert.deepEqual(statCalls, ['removed', 'removed-second', 'unreadable', 'not-deleted'], 'check only owners with matching selections')
   for (const owner of ['removed', 'removed-second']) assert.deepEqual(attached(owner), [])
   for (const owner of ['kept', 'unreadable', 'not-deleted']) assert.deepEqual(attached(owner), [ref.id])
   assert.equal(store.read(ref.id).markdown, 'Study', 'keep shared paper assets')
-  await ctx.parallel('workspace/session-deleted', { sessionIds: ['removed'] })
+  await deleted(['removed', ...Array.from({ length: 64 }, (_, i) => 'missing-' + i)])
   assert.deepEqual(statCalls, ['removed', 'removed-second', 'unreadable', 'not-deleted'], 'no repeated stat for consumed receipts')
-  const pending = ctx.parallel('workspace/session-deleted', { sessionIds: ['changed-during-check'] })
+  const pending = deleted(['changed-during-check'])
   await enteredStat.promise
   store.delivered('changed-during-check', [ref.id], [])
   releaseStat.resolve()
   await pending
   assert.deepEqual(store.session('changed-during-check').value.delivered, [ref.id], 'do not remove a newer selection')
   assert.deepEqual(scans, [], 'committed events must not issue a full session owner scan')
+  assert.deepEqual(linkReads, [], 'receipt lookup must not materialize session links')
 })
 
 test('published ' + version + ': JobsLocal assigns distinct string receipts for a fixed pdf kind', async t => {
