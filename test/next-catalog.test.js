@@ -192,6 +192,153 @@ test('mixed catalog edits merge count changes and roll back every row on a final
   } finally { db.close(); reader.close(); writer.close() }
 })
 
+test('text search counts share folded fields across batches without changing matches', t => {
+  const store = openStore(fresh())
+  try {
+    const docs = [
+      { title: '  Café 茶\n100%_  ', authors: ['Ada', 'Li'] },
+      { title: '', authors: [] },
+      { title: 'A', authors: [' É ', 'Li'] },
+      { title: 'hidden', authors: ['Ada', 'Li'], item: { trashed: true } },
+    ]
+    for (const [i, doc] of docs.entries()) store.addBibliography({ id: String(i).repeat(64),
+      kind: 'bibliography', pdfName: 'Fallback ' + i, ...doc })
+    const row = (field, op, value) => ({ field, op, value })
+    const cases = [
+      [row('title', 'is', 'CAFÉ 茶\n100%_')], [row('authors', 'contains', 'DA L')],
+      [row('title', 'not-contains', 'Fallback')], [row('title', 'contains', '100%_')],
+      [row('authors', 'is-not', 'ada li')], [row('authors', 'is', 'é  li')],
+      [row('title', 'contains', '茶'), row('authors', 'is', 'ada li')],
+      [row('title', 'is', 'A'), row('authors', 'is', 'ada li')],
+    ]
+    const savedSearches = Array.from({ length: 69 }, (_, i) => ({ id: 's' + i, name: 'S' + i,
+      match: i % 2 ? 'any' : 'all', conditions: cases[i % cases.length] }))
+    savedSearches.splice(1, 0, { id: 'other', name: 'Other', match: 'all', conditions: [row('starred', 'is', false)] })
+    savedSearches.push({ id: 'invalid', name: 'Invalid', match: 'all', conditions: [row('title', 'is', '')] })
+    store.setLibrary({ savedSearches })
+    const prepare = DatabaseSync.prototype.prepare
+    let scans = 0
+    t.mock.method(DatabaseSync.prototype, 'prepare', function (sql) {
+      if (sql.includes('catalog_fold') && sql.includes('COUNT(*)')) scans++
+      return prepare.call(this, sql)
+    })
+    const { scopes } = store.catalogPage({})
+    assert.deepEqual(cases.map((_, i) => scopes['search:s' + i]), [1, 1, 2, 1, 2, 1, 1, 2])
+    assert.equal(scopes['search:invalid'], 0)
+    assert.equal(scopes['search:other'], 3)
+    assert.ok(scans > 1 && scans < 10, 'expected bounded text batches, got ' + scans)
+    for (const { id } of savedSearches) {
+      const selection = { kind: 'search', name: id }
+      assert.equal(scopes['search:' + id], store.list({ selection }).total)
+    }
+  } finally { store.close() }
+})
+
+test('a saved page reuses only the exact live scope at its current revision', t => {
+  const root = fresh(), store = openStore(root), peer = openStore(root)
+  const ids = ['a', 'b', 'c'].map(x => x.repeat(64))
+  const selection = { kind: 'search', name: 's' }
+  try {
+    for (const [i, id] of ids.entries()) peer.addBibliography({ id, kind: 'bibliography', pdfName: 'Book' + i,
+      title: 'Moon ' + i, item: { tags: ['tag' + i], trashed: i === 2 } })
+    const search = { id: 's', name: 'S', match: 'all', conditions: [{ field: 'title', op: 'contains', value: 'moon' }] }
+    peer.setLibrary({ savedSearches: [search] })
+    const prepare = DatabaseSync.prototype.prepare
+    let counts = 0
+    t.mock.method(DatabaseSync.prototype, 'prepare', function (sql) {
+      if (sql.includes('COUNT(*) AS n FROM papers') && sql.includes('catalog_fold')) counts++
+      return prepare.call(this, sql)
+    })
+    const read = options => store.catalogPage({ selection, limit: 1, ...options })
+    const first = read({ offset: 99 })
+    assert.equal(first.total, 2)
+    assert.equal(first.offset, 1)
+    first.scopes['search:s'] = 999 // The response must not be a handle to internal totals.
+    assert.equal(read({ lite: true, offset: 2 }).items.length, 0)
+    assert.equal(read({}).total, 2)
+    assert.equal(counts, 0)
+    assert.equal(read({ tags: ['tag0'] }).total, 1)
+    assert.equal(read({ tag: 'tag0', query: 'moon', status: 'unread' }).total, 1)
+    assert.equal(read({ tags: ['tag0', 'tag1'] }).total, 0)
+    assert.equal(read({ tags: ['tag2'], includeTrashed: true }).total, 1)
+    assert.equal(read({ tags: ['tag0'], documentIds: [ids[1]] }).total, 0)
+    assert.equal(read({ tag: 'tag2', trashed: true, order: 'year-asc' }).items[0].id, ids[2])
+    assert.equal(read({ query: 'missing' }).total, 0)
+    assert.equal(read({ documentIds: [] }).total, 0)
+    assert.equal(read({ trashed: true }).total, 1)
+    assert.equal(read({ includeTrashed: true }).total, 3)
+    peer.updateCatalog({ rows: [{ id: ids[1], expected: peer.get(ids[1]).version, changes: { title: 'Sun' } }] })
+    assert.equal(read({ lite: true }).total, 1)
+    assert.equal(read({}).total, 1)
+    // Legacy duplicate IDs: selection uses the first definition, scopes the last.
+    peer.setLibrary({ savedSearches: [search, { ...search, conditions: [{ field: 'title', op: 'is', value: 'none' }] }] }, peer.library().version)
+    const duplicate = read({})
+    assert.equal(duplicate.total, 1)
+    assert.equal(duplicate.scopes['search:s'], 0)
+    peer.setLibrary({ savedSearches: [search] }, peer.library().version)
+    assert.equal(read({}).total, 1)
+  } finally { peer.close(); store.close() }
+})
+
+test('a relative search page evaluates the current instant even within one sidebar bucket', t => {
+  const store = openStore(fresh())
+  let clock = Date.parse('2026-03-02T00:00:00Z')
+  t.mock.method(Date, 'now', () => clock)
+  try {
+    store.addBibliography({ id: 'e'.repeat(64), kind: 'bibliography', pdfName: 'Book',
+      item: { added: '2026-03-01T00:00:05Z' } })
+    store.setLibrary({ savedSearches: [{ id: 's', name: 'S', match: 'all', conditions: [
+      { field: 'title', op: 'contains', value: 'book' }, { field: 'added', op: 'last-days', value: 1 },
+    ] }] })
+    const read = () => store.catalogPage({ selection: { kind: 'search', name: 's' } })
+    assert.equal(read().total, 1)
+    clock += 6000
+    const page = read()
+    assert.equal(page.scopes['search:s'], 1)
+    assert.equal(page.total, 0)
+    assert.equal(page.items.length, 0)
+  } finally { store.close() }
+})
+
+test('unfiltered pages share the live count across a bucket, never across a peer edit', t => {
+  const root = fresh(), store = openStore(root), peer = openStore(root)
+  const id = 'a'.repeat(64)
+  let clock = Date.parse('2026-03-01T00:00:01Z')
+  t.mock.method(Date, 'now', () => clock)
+  try {
+    peer.addBibliography({ id, kind: 'bibliography', pdfName: 'Book' })
+    let counts = 0
+    const prepare = DatabaseSync.prototype.prepare
+    t.mock.method(DatabaseSync.prototype, 'prepare', function (sql) {
+      if (sql === 'SELECT COUNT(*) AS n FROM papers WHERE trashed=?') counts++
+      return prepare.call(this, sql)
+    })
+    const first = store.catalogPage({})
+    assert.equal(first.total, 1)
+    const shared = first.counts
+    const sameBucket = store.catalogPage({})
+    assert.equal(sameBucket.total, 1)
+    assert.equal(sameBucket.counts.all, 1)
+    assert.equal(sameBucket.counts, shared)
+    shared.all = 999
+    const repaired = store.catalogPage({})
+    assert.equal(repaired.total, 1)
+    assert.equal(repaired.counts.all, 1)
+    clock += 30000
+    const next = store.catalogPage({})
+    assert.equal(next.total, 1)
+    assert.equal(next.counts.all, 1)
+    assert.equal(store.catalogPage({ lite: true }).total, 1)
+    assert.equal(counts, 0)
+    assert.equal(store.catalogPage({ query: 'missing' }).total, 0)
+    peer.item([id], { action: 'trash' })
+    assert.equal(store.catalogPage({ lite: true }).total, 0)
+    assert.equal(store.catalogPage({}).total, 0)
+    assert.equal(repaired.counts.all, 1) // A later request must not rewrite the earlier page.
+    assert.equal(store.catalogPage({ trashed: true }).total, 1)
+  } finally { peer.close(); store.close() }
+})
+
 test('time buckets refresh relative searches, not fixed text counts, until a peer edit', t => {
   const root = fresh(), store = openStore(root), peer = openStore(root)
   const id = 'c'.repeat(64)
@@ -244,6 +391,7 @@ test('saved counts follow their condition groups across connections', t => {
     let counts = 0
     t.mock.method(DatabaseSync.prototype, 'prepare', function (sql) {
       if (sql.includes('SELECT COUNT(*) AS count FROM papers WHERE trashed=0 AND')) counts++
+      if (sql.includes('COUNT(*) FILTER (WHERE')) counts += sql.split('COUNT(*) FILTER (WHERE').length - 1
       return prepare.call(this, sql)
     })
     const expected = { title: 1, star: 0, status: 1, tag: 1, collection: 1, opened: 1, both: 1 }
