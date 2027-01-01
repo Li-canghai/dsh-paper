@@ -20,6 +20,7 @@ jobs:
     env:
       # check.mjs prints every numbered TAP failure after the full log.
       DSH_PAPER_TEST_SUMMARY: '1'
+      DSH_PAPER_DEBUG_PARSE_ERRORS: '1'
     strategy:
       fail-fast: false
       matrix:
@@ -141,6 +142,7 @@ jobs:
     runs-on: windows-latest
     env:
       DSH_PAPER_TEST_SUMMARY: '1'
+      DSH_PAPER_DEBUG_PARSE_ERRORS: '1'
     strategy:
       fail-fast: false
       matrix:
