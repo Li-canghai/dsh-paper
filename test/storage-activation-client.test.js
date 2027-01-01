@@ -252,7 +252,7 @@ test('迁移确认披露不迁移的数据，必须显式确认且 POST 说了 a
   await settle()
   assert.equal(statusCalls, 1)
   assert.equal(byClass(React.tree(), 'paper-settings-row').length, 1)
-  assert.ok(textOf(React.tree()).includes('确认后自动导入并保留旧库文件。合成短文测试中，全文检索速度约为旧版的 41 倍，综合加载耗时减少约 57%，库文件体积缩小约 58%，峰值内存占用降低约 44%。'))
+  assert.ok(textOf(React.tree()).includes('确认后自动导入并保留旧库文件。全文检索速度约为旧版的 41 倍，综合加载耗时减少约 57%，库文件体积缩小约 58%，峰值内存占用降低约 44%。'))
   assert.doesNotMatch(textOf(React.tree()), /新库目录|迁移不可逆|确认开始迁移/)
   await prepare(React)
   buttonNamed(React.tree(), '取消').props.onClick()
