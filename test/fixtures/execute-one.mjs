@@ -1,5 +1,5 @@
 /**
- * Exercise the real DSH 0.3.0-rc.1 batch registry through one model tool call.
+ * Exercise the real DSH batch registry through one model tool call.
  * No mocking: keep the test's per-result assertions while admitting the
  * same { calls, signal, agent } envelope used by the host agent loop.
  */

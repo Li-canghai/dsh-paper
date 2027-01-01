@@ -22,8 +22,8 @@
 | bundle 激活 | `cordis.patch.yml` 一条 `insert`（id `dsh-paper`） |
 | HTTP 前缀 | `/api/dsh-paper`（`API_BASE`） |
 | Node 要求 | `engines.node >= 22.12.0` |
-| 宿主区间 | `engines.dsh = >=0.3.0-rc.1 <=0.9.0-rc.1 \|\| ^0.4.0-rc.1 \|\| ^0.4.1-alpha.1` |
-| peer 依赖 | `@deepseek-ai/schemastery ^3.18.1 \|\| ^3.20.2-alpha.3 \|\| ^3.21.1-alpha.1` |
+| 宿主区间 | `engines.dsh = >=0.4.0-rc.1 <=0.9.0-rc.1` |
+| peer 依赖 | `@deepseek-ai/schemastery ^3.21.0 \|\| ^3.21.1-alpha.1` |
 
 ## 工具面
 

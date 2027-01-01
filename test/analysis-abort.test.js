@@ -40,7 +40,7 @@ test('aborted analysis stops waiting and preserves a public receipt through nati
     await ctx.plugin((await load('@deepseek-ai/dsh-session-data')).SessionDataService)
     await ctx.plugin((await load('@deepseek-ai/dsh-session-projection')).default)
     await ctx.plugin(SystemPrompt)
-    // DSH 0.3.0-rc.1 selects the root registry in the tool scope.
+    // The tool scope selects the root registry in this composition.
     await ctx.plugin(ToolRuntime)
     if (mode === 'native') await ctx.plugin(NativeToolRegistry)
     const entered = Promise.withResolvers()

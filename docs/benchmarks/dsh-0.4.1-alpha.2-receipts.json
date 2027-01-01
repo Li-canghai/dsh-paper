@@ -1,0 +1,420 @@
+{
+  "node": "24.24.0",
+  "sqlite": "3.54.1",
+  "platform": "linux",
+  "arch": "x64",
+  "owners": 20,
+  "fields": 4,
+  "linksPerField": 2500,
+  "rounds": 17,
+  "raw": [
+    {
+      "scenario": "hits",
+      "round": 1,
+      "name": "full",
+      "ms": 182.46375599999988
+    },
+    {
+      "scenario": "hits",
+      "round": 1,
+      "name": "indexed",
+      "ms": 0.15746699999999691
+    },
+    {
+      "scenario": "hits",
+      "round": 2,
+      "name": "indexed",
+      "ms": 0.07134799999994357
+    },
+    {
+      "scenario": "hits",
+      "round": 2,
+      "name": "full",
+      "ms": 145.3015640000001
+    },
+    {
+      "scenario": "hits",
+      "round": 3,
+      "name": "full",
+      "ms": 137.02805000000012
+    },
+    {
+      "scenario": "hits",
+      "round": 3,
+      "name": "indexed",
+      "ms": 0.08700499999986278
+    },
+    {
+      "scenario": "hits",
+      "round": 4,
+      "name": "indexed",
+      "ms": 0.04733099999998558
+    },
+    {
+      "scenario": "hits",
+      "round": 4,
+      "name": "full",
+      "ms": 122.25540099999989
+    },
+    {
+      "scenario": "hits",
+      "round": 5,
+      "name": "full",
+      "ms": 144.21513299999992
+    },
+    {
+      "scenario": "hits",
+      "round": 5,
+      "name": "indexed",
+      "ms": 0.07487500000002001
+    },
+    {
+      "scenario": "hits",
+      "round": 6,
+      "name": "indexed",
+      "ms": 0.048265000000128566
+    },
+    {
+      "scenario": "hits",
+      "round": 6,
+      "name": "full",
+      "ms": 104.45932900000003
+    },
+    {
+      "scenario": "hits",
+      "round": 7,
+      "name": "full",
+      "ms": 106.23854900000015
+    },
+    {
+      "scenario": "hits",
+      "round": 7,
+      "name": "indexed",
+      "ms": 0.08576500000003762
+    },
+    {
+      "scenario": "hits",
+      "round": 8,
+      "name": "indexed",
+      "ms": 0.08167499999990468
+    },
+    {
+      "scenario": "hits",
+      "round": 8,
+      "name": "full",
+      "ms": 103.91698800000017
+    },
+    {
+      "scenario": "hits",
+      "round": 9,
+      "name": "full",
+      "ms": 120.81540499999983
+    },
+    {
+      "scenario": "hits",
+      "round": 9,
+      "name": "indexed",
+      "ms": 0.08617000000003827
+    },
+    {
+      "scenario": "hits",
+      "round": 10,
+      "name": "indexed",
+      "ms": 0.15212500000006912
+    },
+    {
+      "scenario": "hits",
+      "round": 10,
+      "name": "full",
+      "ms": 122.30708300000015
+    },
+    {
+      "scenario": "hits",
+      "round": 11,
+      "name": "full",
+      "ms": 108.1117479999998
+    },
+    {
+      "scenario": "hits",
+      "round": 11,
+      "name": "indexed",
+      "ms": 0.1902090000003227
+    },
+    {
+      "scenario": "hits",
+      "round": 12,
+      "name": "indexed",
+      "ms": 0.048924000000170054
+    },
+    {
+      "scenario": "hits",
+      "round": 12,
+      "name": "full",
+      "ms": 113.2904239999998
+    },
+    {
+      "scenario": "hits",
+      "round": 13,
+      "name": "full",
+      "ms": 121.4195279999999
+    },
+    {
+      "scenario": "hits",
+      "round": 13,
+      "name": "indexed",
+      "ms": 0.09306599999990794
+    },
+    {
+      "scenario": "hits",
+      "round": 14,
+      "name": "indexed",
+      "ms": 0.057612000000062835
+    },
+    {
+      "scenario": "hits",
+      "round": 14,
+      "name": "full",
+      "ms": 126.69232300000021
+    },
+    {
+      "scenario": "hits",
+      "round": 15,
+      "name": "full",
+      "ms": 108.8379759999998
+    },
+    {
+      "scenario": "hits",
+      "round": 15,
+      "name": "indexed",
+      "ms": 0.0864329999999427
+    },
+    {
+      "scenario": "hits",
+      "round": 16,
+      "name": "indexed",
+      "ms": 0.04164100000025428
+    },
+    {
+      "scenario": "hits",
+      "round": 16,
+      "name": "full",
+      "ms": 112.8049119999996
+    },
+    {
+      "scenario": "hits",
+      "round": 17,
+      "name": "full",
+      "ms": 153.96721700000035
+    },
+    {
+      "scenario": "hits",
+      "round": 17,
+      "name": "indexed",
+      "ms": 0.08041099999991275
+    },
+    {
+      "scenario": "misses",
+      "round": 1,
+      "name": "full",
+      "ms": 0.5240170000001854
+    },
+    {
+      "scenario": "misses",
+      "round": 1,
+      "name": "indexed",
+      "ms": 0.029901000000336353
+    },
+    {
+      "scenario": "misses",
+      "round": 2,
+      "name": "indexed",
+      "ms": 0.026022000000011758
+    },
+    {
+      "scenario": "misses",
+      "round": 2,
+      "name": "full",
+      "ms": 0.44536099999959333
+    },
+    {
+      "scenario": "misses",
+      "round": 3,
+      "name": "full",
+      "ms": 1.4345870000001923
+    },
+    {
+      "scenario": "misses",
+      "round": 3,
+      "name": "indexed",
+      "ms": 0.06361699999979464
+    },
+    {
+      "scenario": "misses",
+      "round": 4,
+      "name": "indexed",
+      "ms": 0.03379399999994348
+    },
+    {
+      "scenario": "misses",
+      "round": 4,
+      "name": "full",
+      "ms": 0.6695209999998042
+    },
+    {
+      "scenario": "misses",
+      "round": 5,
+      "name": "full",
+      "ms": 0.3079050000001189
+    },
+    {
+      "scenario": "misses",
+      "round": 5,
+      "name": "indexed",
+      "ms": 0.026930999999876803
+    },
+    {
+      "scenario": "misses",
+      "round": 6,
+      "name": "indexed",
+      "ms": 0.023940000000038708
+    },
+    {
+      "scenario": "misses",
+      "round": 6,
+      "name": "full",
+      "ms": 0.41386499999998705
+    },
+    {
+      "scenario": "misses",
+      "round": 7,
+      "name": "full",
+      "ms": 0.336620000000039
+    },
+    {
+      "scenario": "misses",
+      "round": 7,
+      "name": "indexed",
+      "ms": 0.025684999999612046
+    },
+    {
+      "scenario": "misses",
+      "round": 8,
+      "name": "indexed",
+      "ms": 0.02803200000016659
+    },
+    {
+      "scenario": "misses",
+      "round": 8,
+      "name": "full",
+      "ms": 0.3344459999998435
+    },
+    {
+      "scenario": "misses",
+      "round": 9,
+      "name": "full",
+      "ms": 0.34777699999995093
+    },
+    {
+      "scenario": "misses",
+      "round": 9,
+      "name": "indexed",
+      "ms": 0.02581000000009226
+    },
+    {
+      "scenario": "misses",
+      "round": 10,
+      "name": "indexed",
+      "ms": 0.02386800000022049
+    },
+    {
+      "scenario": "misses",
+      "round": 10,
+      "name": "full",
+      "ms": 0.3027070000002823
+    },
+    {
+      "scenario": "misses",
+      "round": 11,
+      "name": "full",
+      "ms": 0.3482370000001538
+    },
+    {
+      "scenario": "misses",
+      "round": 11,
+      "name": "indexed",
+      "ms": 0.024369999999635183
+    },
+    {
+      "scenario": "misses",
+      "round": 12,
+      "name": "indexed",
+      "ms": 0.02351200000020981
+    },
+    {
+      "scenario": "misses",
+      "round": 12,
+      "name": "full",
+      "ms": 0.3896999999997206
+    },
+    {
+      "scenario": "misses",
+      "round": 13,
+      "name": "full",
+      "ms": 0.43542999999999665
+    },
+    {
+      "scenario": "misses",
+      "round": 13,
+      "name": "indexed",
+      "ms": 0.04198399999995672
+    },
+    {
+      "scenario": "misses",
+      "round": 14,
+      "name": "indexed",
+      "ms": 0.025741999999809195
+    },
+    {
+      "scenario": "misses",
+      "round": 14,
+      "name": "full",
+      "ms": 0.33588400000007823
+    },
+    {
+      "scenario": "misses",
+      "round": 15,
+      "name": "full",
+      "ms": 0.29384699999991426
+    },
+    {
+      "scenario": "misses",
+      "round": 15,
+      "name": "indexed",
+      "ms": 0.022626999999829422
+    },
+    {
+      "scenario": "misses",
+      "round": 16,
+      "name": "indexed",
+      "ms": 0.07700000000022555
+    },
+    {
+      "scenario": "misses",
+      "round": 16,
+      "name": "full",
+      "ms": 0.3663579999997637
+    },
+    {
+      "scenario": "misses",
+      "round": 17,
+      "name": "full",
+      "ms": 0.49179300000014337
+    },
+    {
+      "scenario": "misses",
+      "round": 17,
+      "name": "indexed",
+      "ms": 0.02566499999966254
+    }
+  ]
+}
