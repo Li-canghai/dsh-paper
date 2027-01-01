@@ -1,7 +1,8 @@
 import { readdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
+import { createTapFailureCollector, formatTapFailureSummary } from './tap-failures.mjs'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const model = spawnSync(process.execPath, ['scripts/sync-library-model.mjs', '--check'], { cwd: root, stdio: 'inherit' })
@@ -33,5 +34,29 @@ const testFiles = readdirSync(join(root, 'test')).filter(name => name.endsWith('
 // 测试进程，于是「解析在 10 秒内完成」这类带时间预算的用例在排队里饿死（实测 mirror-route
 // 与 publication-metadata 偶发红），而 CI 只有 4 核、从来复现不了。钉住它，本地闸门与 CI
 // 就是同一档负载；用例里的时间预算不用为此放宽。
-const tests = spawnSync(process.execPath, ['--test', '--test-concurrency=4', ...testFiles], { cwd: root, stdio: 'inherit' })
-process.exit(tests.status ?? 1)
+if (process.env.DSH_PAPER_TEST_SUMMARY !== '1') {
+  const tests = spawnSync(process.execPath, ['--test', '--test-concurrency=4', ...testFiles], { cwd: root, stdio: 'inherit' })
+  process.exit(tests.status ?? 1)
+}
+// CI tees TAP through this parser so every not-ok test number can be repeated at
+// the very end. Force TAP: some CI terminals otherwise select the spec reporter.
+const collector = createTapFailureCollector()
+const tests = spawn(process.execPath, ['--test', '--test-reporter=tap', '--test-concurrency=4', ...testFiles], {
+  cwd: root,
+  stdio: ['inherit', 'pipe', 'inherit'],
+})
+let launchError = null
+tests.on('error', error => { launchError = error })
+tests.stdout.on('data', chunk => { process.stdout.write(chunk); collector.push(chunk) })
+const status = await new Promise(resolve => {
+  tests.on('close', (code, signal) => resolve(code ?? (signal ? 1 : 0)))
+})
+collector.end()
+if (launchError !== null) {
+  console.error('测试运行器无法启动：' + (launchError.message ?? String(launchError)))
+  process.exit(1)
+}
+const failures = collector.failures()
+if (failures.length > 0) process.stdout.write(formatTapFailureSummary(failures))
+else if (status !== 0) process.stdout.write('测试未通过，但日志中没有可汇总的 TAP not-ok 条目。\n')
+process.exitCode = status

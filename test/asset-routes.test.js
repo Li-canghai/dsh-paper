@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { realpathSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -20,7 +21,8 @@ const DOCUMENT_ID = 'doc-0de223e0'
 const roots = []
 
 async function makeRoot(prefix) {
-  const root = await mkdtemp(join(tmpdir(), prefix))
+  // 页面图缓存归属校验要求规范化路径，TEMP 为 8.3 短名时也不能误拒。
+  const root = await mkdtemp(join(realpathSync.native(tmpdir()), prefix))
   roots.push(root)
   return root
 }

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { realpathSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -54,7 +55,8 @@ function fakeWebp(width = 900, height = 1200) {
  * 所以其余几个给它够用的占位实现即可（它们不该被调用）。
  */
 async function makeHost({ mineruCommand, runPageHelper } = {}) {
-  const root = await mkdtemp(join(tmpdir(), 'dsh-paper-toolhost-page-'))
+  // 页面图缓存拒绝未规范化的 8.3 别名；像生产根目录一样先规范化 TEMP。
+  const root = await mkdtemp(join(realpathSync.native(tmpdir()), 'dsh-paper-toolhost-page-'))
   roots.push(root)
   const pdfPath = join(root, 'paper.pdf')
   await writeFile(pdfPath, '%PDF-1.7 tool-host page bytes')

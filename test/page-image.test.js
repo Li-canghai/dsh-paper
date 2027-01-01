@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { existsSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
@@ -13,7 +13,8 @@ import { createAssetRoutes } from '../lib/asset-routes.js'
 const roots = []
 
 async function makeWorkspace() {
-  const root = await mkdtemp(join(tmpdir(), 'dsh-paper-page-image-'))
+  // 缓存归属校验要求规范化路径；Windows 8.3 临时路径别名不能让它误拒。
+  const root = await mkdtemp(join(realpathSync.native(tmpdir()), 'dsh-paper-page-image-'))
   roots.push(root)
   const pdfPath = join(root, 'doc.pdf')
   // 内容只影响缓存键(sha256),不必是真 PDF —— 没有用例会让它进到读取阶段。

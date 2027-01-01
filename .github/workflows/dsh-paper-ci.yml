@@ -15,8 +15,11 @@ permissions:
 
 jobs:
   test:
-    name: Node 22 / ${{ matrix.os }}
+    name: Node 24 / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    env:
+      # check.mjs prints every numbered TAP failure after the full log.
+      DSH_PAPER_TEST_SUMMARY: '1'
     strategy:
       fail-fast: false
       matrix:
@@ -29,7 +32,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '24'
           cache: npm
           cache-dependency-path: package-lock.json
 
@@ -109,7 +112,7 @@ jobs:
         run: npm run smoke
 
       # The guard cleanup / scan race was reported on Windows + Node 26.
-      # Keep the full Node 22 gate and smoke above and replay just this path here.
+      # Keep the full Node 24 gate and smoke above and replay just this path here.
       - name: Setup Node.js 26 for Windows translation regressions
         if: runner.os == 'Windows'
         uses: actions/setup-node@v4
@@ -136,6 +139,8 @@ jobs:
   host-compatibility:
     name: Host compatibility / ${{ matrix.host }}
     runs-on: windows-latest
+    env:
+      DSH_PAPER_TEST_SUMMARY: '1'
     strategy:
       fail-fast: false
       matrix:
