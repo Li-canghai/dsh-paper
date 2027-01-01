@@ -1,4 +1,4 @@
-// Offline comparison of full catalog pages. Optional: baseline lib directory, document count, 'edits'.
+// Offline comparison of full catalog pages. Optional: baseline lib directory, document count, 'edits' or 'saved-edits'.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
@@ -93,15 +93,17 @@ try {
 
 // Optional write + refresh pass. Use the same non-time-dependent UI actions on each
 // build so the full response, including versions and recent items, can be compared.
-if (process.argv[4] === 'edits') {
+if (['edits', 'saved-edits'].includes(process.argv[4])) {
+  const savedSearches = process.argv[4] === 'saved-edits' ? saved : []
   const stores = []
   try {
     for (const { root, openStore, lib } of libraries) {
       const { libraryMutation } = await import(pathToFileURL(join(lib, 'next-library.js')).href)
       const store = openStore(root)
       stores.push({ store, libraryMutation })
-      store.setLibrary({ collections: dirs }, store.library().version)
-      store.catalogPage({ limit: 50 })
+      store.setLibrary({ collections: dirs, savedSearches }, store.library().version)
+      const page = store.catalogPage({ limit: 50 })
+      if (savedSearches.length) assert.equal(page.scopes['search:fixed'], page.counts.all)
     }
     for (const action of ['pin', 'star', 'tag', 'status-256']) {
       const times = stores.map(() => [[], [], []])

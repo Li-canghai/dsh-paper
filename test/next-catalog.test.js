@@ -4,6 +4,8 @@ import { join, relative } from 'node:path'
 import test from 'node:test'
 import { DatabaseSync } from 'node:sqlite'
 import { openStore, restoreStore } from '../lib/next-store.js'
+import { openJournal } from '../lib/next-journal.js'
+import { schema } from '../lib/next-state.js'
 import { libraryMutation } from '../lib/next-library.js'
 import { references } from '../scripts/next-references.mjs'
 
@@ -16,6 +18,71 @@ function fresh() {
 const paper = name => ({ pdf: Buffer.from('PDF ' + name), pdfName: name + '.pdf',
   content: [{ type: 'text', page_idx: 0, text: '1 Orchard', text_level: 1 }],
   markdown: '<!-- b:p1-h1 -->\n# 1 Orchard', outline: 'outdated' })
+
+test('v6 saved counts survive lazy upgrade, compaction and replay of a later edit', () => {
+  const root = fresh(), id = 'b'.repeat(64)
+  openJournal(join(root, 'db'), schema).close()
+  fs.writeFileSync(join(root, 'storage-format'), 'dsh-paper-next/6', { flag: 'wx' })
+  const old = openStore(root)
+  try {
+    old.addBibliography({ id, kind: 'bibliography', pdfName: 'Book', title: 'Moon' })
+    old.setLibrary({ savedSearches: [
+      { id: 's', name: 'Title', match: 'all', conditions: [{ field: 'title', op: 'is', value: 'moon' }] },
+    ] })
+    old.snapshot()
+  } finally { old.close() }
+  const copy = restoreStore(root, join(fresh(), 'current'))
+  const db = new DatabaseSync(join(copy.root, 'db/main.sqlite'), { readOnly: true })
+  const count = store => store.catalogPage({}).scopes['search:s']
+  try {
+    assert.equal(count(copy), 1)
+    assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='facet_revision'").get(), undefined)
+    const version = copy.item([id], { action: 'pin' })
+    assert.equal(db.prepare('SELECT covered FROM facet_revision').get().covered, version)
+    assert.equal(count(copy), 1)
+    copy.snapshot(true)
+    copy.updateCatalog({ rows: [{ id, expected: version, changes: { title: 'Sun' } }] })
+    assert.equal(count(copy), 0)
+  } finally { db.close(); copy.close() }
+  const again = restoreStore(copy.root, join(fresh(), 'again'))
+  try { assert.equal(count(again), 0) } finally { again.close() }
+})
+
+test('old v7 clocks upgrade on write and a missed writer cannot leave hot counts stale', () => {
+  const root = fresh(), writer = openStore(root), id = 'f'.repeat(64)
+  const db = new DatabaseSync(join(root, 'db/main.sqlite'))
+  const reader = openStore(root)
+  try {
+    writer.addBibliography({ id, kind: 'bibliography', pdfName: 'Book', title: 'Moon' })
+    writer.setLibrary({ savedSearches: [
+      { id: 's', name: 'Moon', match: 'all', conditions: [{ field: 'title', op: 'is', value: 'moon' }] },
+    ] })
+    // Model the original v7 singleton in this isolated fixture, before the first new write.
+    db.exec(`ALTER TABLE facet_revision RENAME TO initial_clocks;
+      CREATE TABLE facet_revision AS SELECT views,tags,members FROM initial_clocks`)
+    const clocks = () => db.prepare('SELECT * FROM facet_revision').get()
+    const count = () => reader.catalogPage({}).scopes['search:s']
+    assert.equal(count(), 1)
+    assert.equal(clocks().covered, undefined)
+    const pin = () => writer.item([id], { action: 'pin' })
+    const version = pin()
+    assert.equal(clocks().covered, version)
+    assert.equal(count(), 1)
+    // An older build writes a real catalog edit but leaves these new columns untouched.
+    const oldEdit = title => {
+      const before = clocks()
+      writer.updateCatalog({ rows: [{ id, expected: writer.get(id).version, changes: { title } }] })
+      db.prepare('UPDATE facet_revision SET metadata=?,covered=?').run(before.metadata, before.covered)
+    }
+    oldEdit('Sun')
+    assert.equal(count(), 0)
+    pin()
+    assert.equal(count(), 0)
+    oldEdit('Moon')
+    pin() // No intervening read: a new writer must notice the gap too.
+    assert.equal(count(), 1)
+  } finally { reader.close(); db.close(); writer.close() }
+})
 
 test('new collections use two trees and keep order, uniqueness and reverse membership through replay', () => {
   const root = fresh(), store = openStore(root)
@@ -59,7 +126,7 @@ test('UI and tool edits invalidate only affected counts and leave unchanged tag 
       INSERT INTO touched VALUES(old.tag); END`)
     const initial = page(), clocks = keys()
     await edit('pin', { pinned: true })
-    assert.deepEqual(keys(), clocks)
+    assert.deepEqual({ ...keys() }, { ...clocks, covered: page().revision })
     assert.throws(() => reader.catalogPage({ revision: initial.revision }), /conflict/)
     assert.equal(page().items[0].item.pinned, true)
     await edit('star', { starred: true })
@@ -113,7 +180,7 @@ test('mixed catalog edits merge count changes and roll back every row on a final
     rows[2].changes.item = { ...last.item, pinned: true }
     const seq = writer.updateCatalog({ rows })
     const page = reader.catalogPage({})
-    assert.deepEqual({ ...keys() }, { views: seq, tags: seq, members: initial.members })
+    assert.deepEqual({ ...keys() }, { ...initial, views: seq, tags: seq, covered: seq })
     assert.equal(page.counts.read, 1)
     assert.equal(page.counts.starred, 1)
     assert.deepEqual(page.tags.map(t => [t.tag, t.count]), [['new', 1], ['old', 2]])
@@ -151,6 +218,66 @@ test('time buckets refresh relative searches, not fixed text counts, until a pee
     assert.deepEqual(read(), [0, 0])
     assert.equal(textCounts, 2)
   } finally { peer.close(); store.close() }
+})
+
+test('saved counts follow their condition groups across connections', t => {
+  const root = fresh(), reader = openStore(root), writer = openStore(root)
+  const id = 'd'.repeat(64)
+  try {
+    writer.addBibliography({ id, kind: 'bibliography', pdfName: 'Moon', title: 'Moon', year: '2024',
+      authors: ['Ada'], item: { tags: ['Old'], status: 'read', lastOpened: '2000-01-01T00:00:00Z' } })
+    const conditions = {
+      title: { field: 'title', op: 'contains', value: 'moon' },
+      star: { field: 'starred', op: 'is', value: true },
+      status: { field: 'status', op: 'is', value: 'read' },
+      tag: { field: 'tag', op: 'is', value: 'old' },
+      collection: { field: 'collection', op: 'is', value: 'papers' },
+      opened: { field: 'lastOpened', op: 'between', value: ['1999-01-01', '2001-01-01'] },
+    }
+    const savedSearches = Object.entries(conditions).map(([id, condition]) => ({ id, name: id, match: 'all', conditions: [condition] }))
+    savedSearches.push({ id: 'both', name: 'Both', match: 'all', conditions: [conditions.tag, conditions.title] })
+    const setMembers = documentIds => writer.setLibrary({ savedSearches,
+      collections: [{ id: 'papers', name: 'Papers', parentId: null, documentIds }] }, writer.library().version)
+    setMembers([id])
+    const prepare = DatabaseSync.prototype.prepare
+    let counts = 0
+    t.mock.method(DatabaseSync.prototype, 'prepare', function (sql) {
+      if (sql.includes('SELECT COUNT(*) AS count FROM papers WHERE trashed=0 AND')) counts++
+      return prepare.call(this, sql)
+    })
+    const expected = { title: 1, star: 0, status: 1, tag: 1, collection: 1, opened: 1, both: 1 }
+    const check = (queries, changes = {}) => {
+      counts = 0
+      const { scopes } = reader.catalogPage({})
+      for (const [key, value] of Object.entries(Object.assign(expected, changes))) assert.equal(scopes['search:' + key], value, key)
+      assert.equal(counts, queries)
+    }
+    check(7)
+    const edit = changes => writer.updateCatalog({ rows: [{ id, expected: writer.get(id).version, changes }] })
+    edit({ item: { ...writer.get(id).item, pinned: true } })
+    check(0)
+    writer.item([id], { action: 'star' })
+    check(2, { star: 1 })
+    writer.item([id], { action: 'status', status: 'unread' })
+    check(2, { status: 0 })
+    edit({ title: 'Sun' })
+    check(2, { title: 0, both: 0 })
+    writer.item([id], { action: 'untag', tag: 'old' })
+    check(2, { tag: 0 })
+    writer.item([id], { action: 'opened', advanceStatus: false })
+    check(1, { opened: 0 })
+    setMembers([])
+    check(1, { collection: 0 })
+    writer.attach('session', [id], 'papers')
+    check(1, { collection: 1 })
+    savedSearches[0] = { ...savedSearches[0], conditions: [{ ...conditions.title, value: 'sun' }] }
+    setMembers([id])
+    check(2, { title: 1 })
+    writer.item([id], { action: 'trash' })
+    check(7, { title: 0, star: 0, collection: 0 })
+    writer.item([id], { action: 'restore' })
+    check(7, { title: 1, star: 1, collection: 1 })
+  } finally { writer.close(); reader.close() }
 })
 
 test('new primary covers view counts and indexes only PDFs that still need text', () => {
