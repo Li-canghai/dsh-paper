@@ -17,7 +17,7 @@ async function prepare(React) {
   await waitFor(() => toggle(React.tree())?.props.disabled === false, '旧库可打开确认')
   const button = toggle(React.tree())
   assert.equal(button.props['aria-checked'], 'false')
-  assert.equal(button.props['aria-label'], '新版存储引擎[Beta：功能测试中]')
+  assert.equal(button.props['aria-label'], '新版存储引擎')
   assert.ok(hasClass(button, 'paper-switch'))
   assert.equal(textInput(React.tree()), undefined)
   button.props.onClick()

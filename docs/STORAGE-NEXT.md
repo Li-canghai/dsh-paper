@@ -458,7 +458,7 @@ node scripts/storage-next.mjs restore ABS_NEW_LIBRARY ABS_FRESH_RECOVERED
 ### 设置页迁移与单向切换
 
 ```text
-阅读签「新版存储引擎[Beta：功能测试中]」开关 → 明确确认
+阅读签「新版存储引擎」开关 → 明确确认
    │ GET /storage-activation；POST /storage-activation/start {autoTarget: true}
    ▼
 旧模式 API：先冻结本实例 HTTP 写入和 Paper_* 操作，等待已登记操作排空
