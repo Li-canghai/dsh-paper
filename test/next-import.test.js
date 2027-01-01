@@ -141,6 +141,41 @@ test('legacy: actual hot + archive overlap and cold-only paper, original bytes a
   } finally { reopened.close() }
 })
 
+test('legacy: archives obsolete stems and TeX analysis sidecars without modifying source', async () => {
+  const { source, target } = fixture()
+  const doc = paper(source, 1)
+  state(source, [doc])
+  const oldStem = 'Old title'
+  const activeTex = join(doc.paths.dir, basename(doc.paths.markdown).replace(/\.md$/, '.tex-analysis.json'))
+  const archived = [
+    [oldStem + '.md', 'old markdown'],
+    [oldStem + '.pdf', doc.pdf],
+    [oldStem + '.reader.json', JSON.stringify({ schemaVersion: 1, marks: [{ id: 'old', blockId: 'p1', note: '旧批注' }] })],
+    [oldStem + '.translation.json', JSON.stringify({ schemaVersion: 1, blocks: [{ id: 'p1', zh: '旧译文' }] })],
+    [oldStem + '.tex-analysis.json', JSON.stringify({ schemaVersion: 1, source: 'arxiv', old: true })],
+    [basename(activeTex), JSON.stringify({ schemaVersion: 1, source: 'arxiv', active: true })],
+  ]
+  for (const [name, data] of archived) put(join(doc.paths.dir, name), data)
+  const before = snapshot(source)
+  const report = await initializeStore(target, store => importLegacyBatched(source, store))
+  assert.equal(report.documents, 1)
+  assert.equal(report.archived, archived.length)
+  assert.deepEqual(snapshot(source), before)
+  const store = openStore(target)
+  try {
+    assert.equal(store.verify().documents, 1)
+    const imported = store.read(doc.id)
+    assert.equal(imported.markdown, doc.markdown)
+    assert.deepEqual(imported.marks, [])
+    assert.deepEqual(imported.translation.blocks, [])
+    assert.equal(store.search({ query: 'Original' }).matched, 1)
+  } finally { store.close() }
+  for (const [name, data] of archived) {
+    const path = join(target, 'legacy-archive', doc.id, name)
+    assert.deepEqual(readFileSync(path), Buffer.isBuffer(data) ? data : Buffer.from(data))
+  }
+})
+
 test('cold bibliography without any PDF migrates and restores without a fake blob or search hit', async () => {
   const { source, target } = fixture()
   const id = digest('citation'), record = { id, kind: 'bibliography', pdfName: '书目 - ' + id.slice(0, 12),
