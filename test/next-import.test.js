@@ -176,6 +176,24 @@ test('legacy: archives obsolete stems and TeX analysis sidecars without modifyin
   }
 })
 
+test('legacy: records already-missing images without dropping references', async () => {
+  const { source, target } = fixture()
+  const content = [{ type: 'text', page_idx: 0, text: 'Original' }, { type: 'image', img_path: 'images/missing.jpg', page_idx: 0 }]
+  const doc = paper(source, 1, { content })
+  state(source, [doc])
+  const report = await initializeStore(target, store => importLegacyBatched(source, store))
+  assert.equal(report.documents, 1)
+  assert.equal(report.archived, 0)
+  assert.equal(report.missingImages, 1)
+  const store = openStore(target)
+  try {
+    assert.equal(store.verify().documents, 1)
+    assert.deepEqual(store.read(doc.id).content, content)
+  } finally { store.close() }
+  const missing = JSON.parse(readFileSync(join(target, 'legacy-archive', doc.id, 'missing-images.json'), 'utf8'))
+  assert.deepEqual(missing, ['images/missing.jpg'])
+})
+
 test('cold bibliography without any PDF migrates and restores without a fake blob or search hit', async () => {
   const { source, target } = fixture()
   const id = digest('citation'), record = { id, kind: 'bibliography', pdfName: '书目 - ' + id.slice(0, 12),
@@ -211,7 +229,7 @@ test('legacy: reject corruption and ambiguity before first add, including a bad 
       [/schemaVersion/, { manifest: { schemaVersion: 3 } }],
       [/invalid content/, { content: {} }],
       [/unsafe image/, { markdown: '![](../bad.png)' }],
-      [/missing or unsafe image/, { content: [{ img_path: 'fig/missing.jpg' }] }],
+      [/unsafe image/, { content: [{ img_path: '../escape.jpg' }] }],
       [/multiple manifests/, {}, p => put(join(p.dir, 'other.dsh-paper.json'), {})],
       [/multiple stems/, {}, p => put(join(p.dir, 'other.reader.json'), {})],
       [/unsupported asset/, {}, p => put(join(p.dir, basename(p.dir)), 'unknown')],
