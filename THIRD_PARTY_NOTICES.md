@@ -95,7 +95,7 @@ SOFTWARE.
 
 | 包                         | 版本区间       | 许可 | 上游                                                                                  |
 | -------------------------- | -------------- | ---- | ------------------------------------------------------------------------------------- |
-| `@deepseek-ai/schemastery` | `^3.18.1`      | MIT  | [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness)       |
+| `@deepseek-ai/schemastery` | `^3.21.0 \|\| ^3.21.1-alpha.1` | MIT  | [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness)       |
 | `@deepseek-ai/cosmokit`    | 随 schemastery | MIT  | [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness)       |
 | `@standard-schema/spec`    | 随 schemastery | MIT  | [standard-schema/standard-schema](https://github.com/standard-schema/standard-schema) |
 

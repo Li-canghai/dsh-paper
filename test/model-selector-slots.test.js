@@ -4,7 +4,7 @@ import { createPrimitivesStub, createReactStub, loadClient, mountPaperPanel } fr
 
 const MODEL_SELECTION = '@deepseek-ai/dsh-client-ui-model-selection/client'
 
-/** DSH 0.3.0-rc.1 calls both framework hooks as it renders ModelSelect. */
+/** The published DSH ModelSelect calls both framework hooks as it renders. */
 function modelSelectionFixture(render) {
   return {
     apply(ctx) {

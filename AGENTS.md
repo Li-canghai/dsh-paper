@@ -46,6 +46,7 @@ pnpm test
 | `docs/SPEC.md` | 工具、配置、路由与存储契约 |
 | `docs/PITFALLS.md` | 现象、根因与规避 |
 | `docs/DECISIONS.md` | 方向性选择与重审条件 |
+| `docs/HANDOFF.md` | 当前实现与验证依据；代码变化时同步更新 |
 
 ## 红线
 
