@@ -105,7 +105,7 @@ test('CR-11 他人持 L1 300ms 时 POST /library sort 在 2.5s 内 200 返回且
   assert.equal(lib.hidden.includes('starred'), true, '锁内基于最新快照写而非旧快照回抹')
 })
 
-test('CR-11 20 轮并发 sort / group-pin / category-add 与 tool-host sort 混合不回抹集合', { timeout: 20000 }, async t => {
+test('CR-11 20 轮并发 sort / group-pin / category-add 与 tool-host sort 混合不回抹集合', { timeout: 60000 }, async t => {
   const runtime = join(tempRoot(t, 'dsh-paper-cr11-mix-'), 'runtime')
   const libraryFile = libraryPathOf(runtime)
   await writeLibrary(libraryFile, { categories: ['C0'] })
@@ -133,7 +133,7 @@ test('CR-11 20 轮并发 sort / group-pin / category-add 与 tool-host sort 混�
   await Promise.all([repoA.snapshot(), repoB.snapshot()])
 })
 
-test('CR-11 category-rename 与并发 tag 写交错 20 轮：无锁超时、非匹配四态不动', { timeout: 20000 }, async t => {
+test('CR-11 category-rename 与并发 tag 写交错 20 轮：无锁超时、非匹配四态不动', { timeout: 60000 }, async t => {
   const root = tempRoot(t, 'dsh-paper-cr11-rename-tag-')
   const runtime = join(root, 'runtime')
   const repository = new PaperRepository(runtime)

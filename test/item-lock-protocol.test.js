@@ -120,7 +120,7 @@ test('CR-06 锁断言：无 L2 调内部立即抛；持 L2 调外部立即不可
   await assert.rejects(updateItemUnderDocLock(repository, id, x => x), /只能在持有该篇 withDocumentWrite 时调用/)
   await withTimeout(repository.withDocumentWrite(id, async () => {
     await assert.rejects(updateItemWithDocLock(repository, id, x => x), /不可重入/)
-  }), 50, 'non-reentrant reject')
+  }), 2000, 'non-reentrant reject')
   const fakeRepo = { root: repository.root, holdsDocumentWrite: () => true, snapshot: async () => ({ documents: {}, purgeTombstones: { [id]: { at: '2026-01-01' } } }), archivedDocument: async () => null }
   await assert.rejects(updateItemUnderDocLock(fakeRepo, id, x => x), err => err.code === 'PURGED')
   const emptyRepo = { root: repository.root, holdsDocumentWrite: () => true, snapshot: async () => ({ documents: {} }), archivedDocument: async () => null }

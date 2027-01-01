@@ -530,7 +530,7 @@
     "value": {
       "ok": true,
       "action": "search",
-      "notice": "在 1 篇里找到 1 处，返回第 1–1 条（共 1 处）；按 score 降序（同分时论文相关度 paperRank 靠前的先出）。",
+      "notice": "在 1 篇里找到 1 处，返回第 1–1 条（共 1 处）；按论文相关度分组。",
       "hits": [
         {
           "paper": "Synthetic Paper.pdf",

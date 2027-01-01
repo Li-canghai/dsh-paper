@@ -59,6 +59,10 @@ test('CR-07 #1 真实分片 archive/aa/<id>.json 裸写覆盖与 tmp+rename 覆�
   t.after(() => { try { catalog.stop() } catch {} })
   await withTimeout(catalog.start(async () => () => {}), 3000, 'catalog.start')
   await withTimeout(catalog.view({ lite: true }), 5000, 'initial view')
+  // Windows may deliver filesystem notifications from fixture setup just after the
+  // watcher attaches. Let that first post-start rebuild settle before measuring
+  // the same-generation cache hit; this view must not consult documents again.
+  await withTimeout(catalog.view({ lite: true }), 5000, 'settling view')
   const base = docCalls
   await withTimeout(catalog.view({ lite: true }), 5000, 'cached view')
   assert.equal(docCalls, base, '同代短路生效时不得调 documents()')
