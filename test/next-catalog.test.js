@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { openStore, restoreStore } from '../lib/next-store.js'
 import { openJournal } from '../lib/next-journal.js'
 import { schema } from '../lib/next-state.js'
+import { CATALOG_TABLES, catalogFacets } from '../lib/library-catalog.js'
 import { libraryMutation } from '../lib/next-library.js'
 import { references } from '../scripts/next-references.mjs'
 
@@ -299,6 +300,90 @@ test('new primary covers view counts and indexes only PDFs that still need text'
     assert.deepEqual(store.search({ query: 'anything', trashed: false }).unmarked, [])
     assert.equal(store.catalogPage({}).counts.starred, 1)
   } finally { store.close() }
+})
+
+test('large catalog tags keep NOCASE order and visibility with or without the reverse index', () => {
+  const db = new DatabaseSync(':memory:')
+  try {
+    db.exec(CATALOG_TABLES)
+    db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<25000)
+      INSERT INTO papers(document_id,signature,identity,value,status,trashed,starred,pinned,pdf_name,search_text)
+      SELECT printf('%064x',i),'','','{}','read',i%31=0,0,0,'','' FROM n`)
+    const tag = db.prepare("INSERT INTO tags VALUES(printf('%064x',?),?)")
+    for (const [i, name] of [[1, 'z'], [2, 'z'], [3, 'a'], [4, 'B'], [5, '中文'], [31, 'hidden'], [25001, 'orphan']]) {
+      tag.run(i, name)
+    }
+    const check = () => {
+      const { tags, counts } = catalogFacets(db, {}, 0)
+      assert.equal(counts.all + counts.trashed, 25000)
+      assert.deepEqual(tags.map(row => [row.tag, row.count]), [['a', 1], ['B', 1], ['z', 2], ['中文', 1]])
+    }
+    check()
+    // A legacy projection need not have the reverse lookup index.
+    db.exec('DROP INDEX tags_by_document')
+    check()
+  } finally { db.close() }
+})
+
+test('identical membership combinations add their full size once to each shared ancestor', () => {
+  const store = openStore(fresh())
+  try {
+    const ids = ['a', 'b', 'c', 'd'].map(c => c.repeat(64))
+    for (const id of ids) store.addBibliography({ id, kind: 'bibliography', pdfName: id[0] })
+    store.setLibrary({ collections: [
+      { id: 'parent', name: 'Root', parentId: null, documentIds: [] },
+      { id: 'left', name: 'L', parentId: 'parent', documentIds: ids.slice(0, 3) },
+      { id: 'right', name: 'R', parentId: 'parent', documentIds: ids.slice(0, 2) },
+    ] })
+    const counts = () => store.catalogPage({}).scopes
+    assert.deepEqual(counts(), { 'collection:parent': 3, 'collection:left': 3, 'collection:right': 2, 'view:unfiled': 1 })
+    store.item([ids[0]], { action: 'trash' })
+    assert.deepEqual(counts(), { 'collection:parent': 2, 'collection:left': 2, 'collection:right': 1, 'view:unfiled': 1 })
+  } finally { store.close() }
+})
+
+test('facets require a visible paper, count overlapping ancestors once and preserve unfiled semantics', () => {
+  const root = fresh(), store = openStore(root)
+  const db = new DatabaseSync(join(root, 'db/main.sqlite'))
+  const [a, b, c, d, e, missing] = ['a', 'b', 'c', 'd', 'e', 'f'].map(s => s.repeat(64))
+  try {
+    for (const id of [a, b, c, d, e]) store.addBibliography({ id, kind: 'bibliography', pdfName: id[0],
+      item: { tags: ['ALPHA', 'alpha', '中文'] } })
+    const collections = [
+      { id: 'parent', name: 'Root', parentId: null, documentIds: [a] },
+      { id: 'child', name: 'Child', parentId: 'parent', documentIds: [a, b, missing] },
+      { id: 'c,"尾', name: 'Leaf', parentId: 'child', documentIds: [a, b, e] },
+      { id: 'sibling', name: 'Sibling', parentId: 'parent', documentIds: [b] },
+      { id: 'other', name: 'Other', parentId: null, documentIds: [a] },
+      { id: ' child ', name: 'Legacy', parentId: null, documentIds: [] },
+    ]
+    store.setLibrary({ collections })
+    // A dangling tag is not a paper. An unknown collection still makes a paper filed.
+    db.prepare('INSERT INTO tags VALUES(?,?),(?,?)').run(missing, 'alpha', missing, 'orphan')
+    db.prepare('INSERT INTO collection_members(collection_id,document_id,slot) VALUES(?,?,?)').run('missing', c, 1024)
+    db.prepare('UPDATE papers SET trashed=2 WHERE document_id=?').run(e)
+    const check = () => {
+      const page = store.catalogPage({ limit: 1 })
+      for (const row of collections) {
+        const selection = { kind: 'collection', name: row.id }
+        assert.equal(page.scopes['collection:' + row.id], store.list({ selection }).total, row.id)
+      }
+      assert.equal(page.scopes['view:unfiled'], store.list({ unfiled: true }).total)
+      const count = store.list({ tag: 'ALPHA' }).total
+      assert.deepEqual(page.tags.map(t => [t.tag, t.count]), count ? [['alpha', count], ['中文', count]] : [])
+      return page.scopes
+    }
+    const initial = check()
+    assert.equal(initial['collection:parent'], 2)
+    assert.equal(initial['collection: child '], 2)
+    assert.equal(initial['view:unfiled'], 1)
+    store.item([a, b, c], { action: 'trash' })
+    assert.equal(check()['collection:parent'], 0)
+    store.item([d], { action: 'trash' })
+    assert.equal(check()['view:unfiled'], 0)
+    store.item([a, b, c], { action: 'restore' })
+    assert.equal(check()['collection:parent'], 2)
+  } finally { db.close(); store.close() }
 })
 
 test('facet counts agree across nested and empty collections, orphan members, trash and peer changes', () => {
