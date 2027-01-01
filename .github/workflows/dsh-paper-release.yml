@@ -127,8 +127,17 @@ jobs:
             Write-Error "package.json 的 version 不是合法 semver：$version"
             exit 1
           }
+          if ($version -match '-alpha\.') {
+            $distTag = 'alpha'
+          } elseif ($version -notmatch '-') {
+            $distTag = 'latest'
+          } else {
+            Write-Error "仅支持 x.y.z 或 x.y.z-alpha.* 发布：$version"
+            exit 1
+          }
           "version=$version" >> $env:GITHUB_OUTPUT
           "tag=dsh-paper-v$version" >> $env:GITHUB_OUTPUT
+          "dist-tag=$distTag" >> $env:GITHUB_OUTPUT
           Write-Output "要发布的是 $version"
 
       # 🔴 幂等闸门。同一个版本重复推送、rebase 后重放、手动重跑，都不该炸。
@@ -195,4 +204,4 @@ jobs:
       # npm CLI 自动检测 OIDC 环境并优先用它。
       - name: 发布到 npm
         if: steps.published.outputs.skip != 'true'
-        run: npm publish --access public
+        run: npm publish --access public --tag ${{ steps.version.outputs.dist-tag }}
